@@ -1,0 +1,228 @@
+export type TrackType = 'trackA' | 'trackB';
+
+export type SchoolLevel = 'kindergarten' | 'elementary' | 'middle' | 'high';
+
+export type AcademicPeriodMode = 'academic_year' | 'calendar_year';
+
+export type OcrConfidence = 'HIGH' | 'MEDIUM' | 'LOW_CHECK_NEEDED';
+
+export type CellStatus = 'COMPLETED' | 'IN_PROGRESS' | 'MISSING';
+
+export interface MaskRegion {
+  id: string;
+  label: string;
+  /** Normalized 0..1 coordinates relative to image width/height */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface LegalTrainingPreset {
+  code: string;
+  name: string;
+  shortName: string;
+  requiredHours: number;
+  requiredMinutes: number;
+  cycle: 'ANNUAL' | 'BIENNIAL';
+  keywords: string[];
+  subAreas?: string[];
+  enabled: boolean;
+}
+
+export type SafetyArea7Code =
+  | 'LIFE'
+  | 'TRAFFIC'
+  | 'VIOLENCE'
+  | 'DRUG_CYBER'
+  | 'DISASTER'
+  | 'OCCUPATION'
+  | 'FIRST_AID';
+
+export interface SafetyArea7Preset {
+  areaNo: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  code: SafetyArea7Code;
+  name: string;
+  shortName: string;
+  requiredHours: number;
+  keywords: string[];
+}
+
+export interface StaffMappingEntry {
+  anonId: string;
+  realName: string;
+  department?: string;
+  createdAt: string;
+}
+
+export interface UploadedCertItem {
+  certId: string;
+  staffAnonId: string;
+  /** Sanitized filename containing no real staff name */
+  sanitizedFileName: string;
+  maskedBase64Jpeg: string;
+  previewDataUrl: string;
+  sourceType: 'pdf' | 'image';
+  width: number;
+  height: number;
+  fileSizeBytes: number;
+  maskRegionsApplied: MaskRegion[];
+  status: 'pending' | 'processing' | 'done' | 'error';
+  errorMessage?: string;
+  uploadedAt: string;
+}
+
+export interface ParsedCertificate {
+  certId: string;
+  staffAnonId: string;
+  courseTitle: string;
+  matchedCategoryCodes: string[];
+  durationMinutes: number;
+  completionDate: string; // YYYY-MM-DD
+  certificateNo: string | null;
+  issuer: string;
+  ocrConfidence: OcrConfidence;
+  ocrNote?: string;
+  manuallyVerified?: boolean;
+  zoomReverified?: boolean;
+}
+
+export interface ValidatedCertificate extends ParsedCertificate {
+  isValid: boolean;
+  excludedReason: 'OUT_OF_PERIOD' | 'DUPLICATE' | 'INVALID_DATE' | null;
+  duplicateOfCertId?: string;
+}
+
+export interface StaffAreaProgress {
+  code: string;
+  name: string;
+  shortName: string;
+  completedMinutes: number;
+  requiredMinutes: number;
+  deficitMinutes: number;
+  status: CellStatus;
+  certificateIds: string[];
+  subAreasFulfilled?: number;
+  subAreasTotal?: number;
+}
+
+export interface StaffComplianceRow {
+  staffAnonId: string;
+  areaMap: Record<string, StaffAreaProgress>;
+  completedCount: number;
+  totalRequiredAreas: number;
+  completionRate: number;
+  missingAreaCodes: string[];
+  inProgressAreaCodes: string[];
+  totalDeficitMinutes: number;
+  isFullyCompliant: boolean;
+  certificateCount: number;
+}
+
+export interface TrackAAggregationSummary {
+  rows: StaffComplianceRow[];
+  validatedCertificates: ValidatedCertificate[];
+  excludedCount: number;
+  duplicateCount: number;
+  outOfPeriodCount: number;
+  totalStaffCount: number;
+  fullyCompliantStaffCount: number;
+  overallCompletionRate: number;
+  lowConfidenceCount: number;
+  areaStats: Record<
+    string,
+    {
+      code: string;
+      name: string;
+      completedStaff: number;
+      inProgressStaff: number;
+      missingStaff: number;
+      completionRate: number;
+    }
+  >;
+}
+
+export interface ClassSafetyInput {
+  classId: string;
+  grade: number;
+  classNo: number;
+  hoursByArea: Record<SafetyArea7Code, number>;
+}
+
+export interface ClassSafetyAreaStatus {
+  code: SafetyArea7Code;
+  areaNo: number;
+  name: string;
+  shortName: string;
+  completedHours: number;
+  requiredHours: number;
+  deficitHours: number;
+  status: CellStatus;
+}
+
+export interface ClassSafetyRow {
+  classId: string;
+  grade: number;
+  classNo: number;
+  totalCompletedHours: number;
+  totalRequiredHours: number;
+  /** Sum of area-by-area deficits (cannot be offset by surplus in another area) */
+  totalDeficitHours: number;
+  areas: Record<SafetyArea7Code, ClassSafetyAreaStatus>;
+  deficitAreaCodes: SafetyArea7Code[];
+  isCompliant: boolean;
+  completionRate: number;
+}
+
+export interface TrackBAggregationSummary {
+  rows: ClassSafetyRow[];
+  totalClassCount: number;
+  compliantClassCount: number;
+  deficitClassCount: number;
+  overallComplianceRate: number;
+  areaDeficitSummary: Record<
+    SafetyArea7Code,
+    {
+      code: SafetyArea7Code;
+      name: string;
+      shortName: string;
+      requiredHours: number;
+      deficitClassCount: number;
+      maxDeficitHours: number;
+      averageCompletedHours: number;
+    }
+  >;
+}
+
+export interface SupplementLessonItem {
+  sessionNo: number;
+  title: string;
+  learningObjective: string;
+  mainActivity: string;
+  materials: string;
+  durationMinutes: number;
+  referenceResource?: string;
+}
+
+export interface SupplementRecommendation {
+  areaCode: SafetyArea7Code;
+  areaName: string;
+  targetClasses: string[];
+  neededHours: number;
+  lessons: SupplementLessonItem[];
+  verificationNote?: string;
+}
+
+export interface TrackBVerificationResult {
+  verifiedAt: string;
+  verificationSummary: string;
+  deficitClassCountVerified: number;
+  recommendations: SupplementRecommendation[];
+}
+
+export interface AcademicPeriodConfig {
+  schoolName: string;
+  year: number;
+  mode: AcademicPeriodMode;
+  deadlineDate: string; // YYYY-MM-DD (used in reminder messages)
+}

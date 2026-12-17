@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import {
+  cloneDefaultLegalPresets,
+  VIOLENCE_4_SUB_CODES,
+} from '../constants/legalTrainingPresets';
+import { getSafety51Presets } from '../constants/safety51Presets';
+import {
+  aggregateSafety51,
+  aggregateStaffCompliance,
+  formatMinutesToKorean,
+  parseDurationToMinutes,
+} from '../services/aggregator/hoursAggregator';
+import type { LegalTrainingPreset, ParsedCertificate } from '../types/dutyClock';
+
+describe('hoursAggregator (Track A & Track B 결정론적 집계기)', () => {
+  it('4대 폭력 통합 연수 1장(240분)이 4개 세부 영역에 각 60분씩 정확히 반영된다', () => {
+    const expandedSubPresets: LegalTrainingPreset[] = VIOLENCE_4_SUB_CODES.map((code, idx) => ({
+      code,
+      name: ['성희롱 예방', '성매매 예방', '성폭력 예방', '가정폭력 예방'][idx],
+      shortName: ['성희롱', '성매매', '성폭력', '가정폭력'][idx],
+      requiredHours: 1,
+      requiredMinutes: 60,
+      cycle: 'ANNUAL',
+      keywords: [],
+      enabled: true,
+    }));
+
+    const integratedCert: ParsedCertificate = {
+      certId: 'CERT-001',
+      staffAnonId: '교직원 01',
+      courseTitle: '2026 교직원 4대 폭력 예방 통합 연수',
+      matchedCategoryCodes: ['VIOLENCE_4'],
+      durationMinutes: 240,
+      completionDate: '2026-05-14',
+      certificateNo: 'NETI-2026-10041',
+      issuer: '중앙교육연수원',
+      ocrConfidence: 'HIGH',
+    };
+
+    const result = aggregateStaffCompliance([integratedCert], expandedSubPresets, 2026, 'academic_year');
+    expect(result.rows).toHaveLength(1);
+    const staff = result.rows[0];
+    expect(staff.isFullyCompliant).toBe(true);
+    expect(staff.completedCount).toBe(4);
+    for (const subCode of VIOLENCE_4_SUB_CODES) {
+      expect(staff.areaMap[subCode].completedMinutes).toBe(60);
+      expect(staff.areaMap[subCode].status).toBe('COMPLETED');
+    }
+
+    // 기본 8종 프리셋에서도 VIOLENCE_4 4/4 세부 영역 충족 확인
+    const defaultResult = aggregateStaffCompliance(
+      [integratedCert],
+      cloneDefaultLegalPresets(),
+      2026,
+      'academic_year'
+    );
+    const v4 = defaultResult.rows[0].areaMap.VIOLENCE_4;
+    expect(v4.status).toBe('COMPLETED');
+    expect(v4.subAreasFulfilled).toBe(4);
+    expect(v4.subAreasTotal).toBe(4);
+  });
+
+  it('작년 이수증(2025-11-10)은 2026학년도 실적에서 자동 제외되고, 중복 발급번호는 1회만 집계된다', () => {
+    const presets = cloneDefaultLegalPresets();
+    const certs: ParsedCertificate[] = [
+      {
+        certId: 'CERT-001',
+        staffAnonId: '교직원 01',
+        courseTitle: '아동학대 신고의무자 교육',
+        matchedCategoryCodes: ['CHILD_ABUSE'],
+        durationMinutes: 60,
+        completionDate: '2026-04-10',
+        certificateNo: 'NETI-2026-8888',
+        issuer: '중앙교육연수원',
+        ocrConfidence: 'HIGH',
+      },
+      {
+        certId: 'CERT-002',
+        staffAnonId: '교직원 01',
+        courseTitle: '아동학대 신고의무자 교육 (재제출)',
+        matchedCategoryCodes: ['CHILD_ABUSE'],
+        durationMinutes: 60,
+        completionDate: '2026-04-10',
+        certificateNo: 'NETI-2026-8888', // 동일 발급번호 중복!
+        issuer: '중앙교육연수원',
+        ocrConfidence: 'HIGH',
+      },
+      {
+        certId: 'CERT-003',
+        staffAnonId: '교직원 01',
+        courseTitle: '청렴교육 (전년도)',
+        matchedCategoryCodes: ['INTEGRITY'],
+        durationMinutes: 120,
+        completionDate: '2025-11-10', // 작년 만료 이수증!
+        certificateNo: 'EDU-2025-1234',
+        issuer: '시도교육연수원',
+        ocrConfidence: 'HIGH',
+      },
+    ];
+
+    const summary = aggregateStaffCompliance(certs, presets, 2026, 'academic_year');
+    expect(summary.outOfPeriodCount).toBe(1);
+    expect(summary.duplicateCount).toBe(1);
+    expect(summary.excludedCount).toBe(2);
+
+    const row = summary.rows[0];
+    // 중복 제거되어 120분이 아니라 60분만 집계되어야 함
+    expect(row.areaMap.CHILD_ABUSE.completedMinutes).toBe(60);
+    expect(row.areaMap.CHILD_ABUSE.status).toBe('COMPLETED');
+    // 작년 이수증은 자동 제외되어 0분(미이수)이어야 함
+    expect(row.areaMap.INTEGRITY.completedMinutes).toBe(0);
+    expect(row.areaMap.INTEGRITY.status).toBe('MISSING');
+  });
+
+  it('분/시간 파싱 및 한국어 포맷팅이 정확하다', () => {
+    expect(parseDurationToMinutes('1시간 30분')).toBe(90);
+    expect(parseDurationToMinutes('60분')).toBe(60);
+    expect(parseDurationToMinutes('2.5시간')).toBe(150);
+    expect(formatMinutesToKorean(90)).toBe('1시간 30분');
+    expect(formatMinutesToKorean(120)).toBe('2시간');
+  });
+
+  it('safety51: 총합은 52차시이나 직업안전만 1차시(기준 2차시)인 학급을 정확히 미달(직업안전 -1차시)로 판정한다', () => {
+    const elemPresets = getSafety51Presets('elementary');
+    const summary = aggregateSafety51(
+      [
+        {
+          classId: '2학년 1반',
+          grade: 2,
+          classNo: 1,
+          // 합계 = 14 + 11 + 8 + 10 + 6 + 1 + 2 = 52차시 (>= 51차시)
+          hoursByArea: {
+            LIFE: 14,
+            TRAFFIC: 11,
+            VIOLENCE: 8,
+            DRUG_CYBER: 10,
+            DISASTER: 6,
+            OCCUPATION: 1, // 기준 2차시 대비 -1차시 부족!
+            FIRST_AID: 2,
+          },
+        },
+      ],
+      elemPresets
+    );
+
+    expect(summary.totalClassCount).toBe(1);
+    expect(summary.deficitClassCount).toBe(1);
+    expect(summary.compliantClassCount).toBe(0);
+
+    const cls = summary.rows[0];
+    expect(cls.totalCompletedHours).toBe(52);
+    expect(cls.isCompliant).toBe(false);
+    expect(cls.deficitAreaCodes).toEqual(['OCCUPATION']);
+    expect(cls.areas.OCCUPATION.deficitHours).toBe(1);
+    expect(cls.areas.OCCUPATION.status).toBe('IN_PROGRESS');
+    expect(cls.totalDeficitHours).toBe(1);
+  });
+});

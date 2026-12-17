@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui,
+      Roboto, "Helvetica Neue", "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic",
+      sans-serif;
+    color-scheme: light;
+  }
+
+  body {
+    margin: 0;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+}
+
+/* Modern Web Guidance: Native Modal <dialog> scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  max-width: min(96vw, 1080px);
+  max-height: 92vh;
+  overflow: visible;
+}
+
+dialog::backdrop {
+  background-color: rgb(15 23 42 / 0.56);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.drawer-dialog:modal {
+  margin-inline-start: auto;
+  margin-inline-end: 0;
+  margin-block: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: min(94vw, 560px);
+  width: 100%;
+}
+
+/* Modern Web Guidance: Accessible sticky data table container */
+.duty-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(620px, 68vh);
+  container-type: inline-size;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+.duty-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+
+.duty-table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 20;
+  background-color: #f1f5f9;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.duty-table thead th:first-child {
+  inset-inline-start: 0;
+  z-index: 30;
+}
+
+.duty-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 10;
+  background-color: #ffffff;
+  border-right: 1px solid #e2e8f0;
+}
+
+.duty-table tbody tr:hover th {
+  background-color: #f8fafc;
+}
+
+/* Modern Web Guidance: Selected tab indicator with shape (not color alone, WCAG 1.4.1) */
+.duty-tab {
+  position: relative;
+}
+
+.duty-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0.5rem;
+  inset-block-end: -1px;
+  border-block-end: 3px solid #4f46e5;
+  border-radius: 999px 999px 0 0;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+  .duty-table-wrapper {
+    max-block-size: none !important;
+    overflow: visible !important;
+    border: none !important;
+  }
+}
