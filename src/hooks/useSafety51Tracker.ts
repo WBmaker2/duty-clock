@@ -5,8 +5,10 @@ import type {
   SafetyArea7Code,
   SafetyArea7Preset,
   SchoolLevel,
+  TrackBPaceMode,
   TrackBVerificationResult,
 } from '../types/dutyClock';
+import { SAFETY_7_ORDER } from '../constants/safety51Presets';
 import { aggregateSafety51 } from '../services/aggregator/hoursAggregator';
 import {
   buildOfflineSupplementPlans,
@@ -17,6 +19,7 @@ import {
   parseClassSafetyCsvFile,
 } from '../services/parsers/classCsvParser';
 import { extractClassSafetyFromHwpx } from '../services/parsers/hwpxTableExtractor';
+import { parseClassSafetyExcel } from '../services/excel/excelService';
 import { loadSafetyState, saveSafetyState } from '../services/storage/dutyDb';
 
 export function useSafety51Tracker() {
@@ -25,6 +28,7 @@ export function useSafety51Tracker() {
     getSafety51Presets('elementary')
   );
   const [classes, setClasses] = useState<ClassSafetyInput[]>([]);
+  const [paceMode, setPaceMode] = useState<TrackBPaceMode>('final_100');
   const [verification, setVerification] = useState<TrackBVerificationResult | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -100,7 +104,19 @@ export function useSafety51Tracker() {
       setWarnings([]);
       try {
         const lower = file.name.toLowerCase();
-        if (lower.endsWith('.hwpx')) {
+        if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+          const res = await parseClassSafetyExcel(file);
+          setWarnings(res.warnings);
+          if (res.classes.length === 0) {
+            setLastError(
+              res.warnings[0] ?? '엑셀 파일에서 학급별 7대 안전교육 실적표를 찾지 못했습니다.'
+            );
+            return;
+          }
+          setClasses(res.classes);
+          setVerification(null);
+          persist(schoolLevel, presets, res.classes, null);
+        } else if (lower.endsWith('.hwpx')) {
           const res = await extractClassSafetyFromHwpx(file);
           setWarnings(res.warnings);
           if (res.classes.length === 0) {
@@ -123,7 +139,7 @@ export function useSafety51Tracker() {
           setVerification(null);
           persist(schoolLevel, presets, res.classes, null);
         } else {
-          setLastError('CSV 또는 HWPX(.hwpx) 형식의 학급 안전교육 실적표 파일을 업로드해 주세요.');
+          setLastError('Excel(.xlsx/.xls), CSV 또는 HWPX(.hwpx) 형식의 학급 안전교육 실적표 파일을 업로드해 주세요.');
         }
       } catch (err) {
         setLastError(err instanceof Error ? err.message : '파일 파싱 중 오류가 발생했습니다.');
@@ -163,9 +179,94 @@ export function useSafety51Tracker() {
     persist(schoolLevel, presets, [], null);
   }, [schoolLevel, presets, persist]);
 
+  /**
+   * 전교생 또는 특정 학년 학급들에 공동 안전교육 시수 일괄 가산 (예: 화재대피훈련, 생존수영)
+   */
+  const bulkAddAreaHours = useCallback(
+    (params: { targetGrade: number | 'ALL'; areaCode: SafetyArea7Code; deltaHours: number }) => {
+      if (classes.length === 0 || !Number.isFinite(params.deltaHours) || params.deltaHours === 0) {
+        return 0;
+      }
+      let affected = 0;
+      const nextClasses = classes.map((cls) => {
+        if (params.targetGrade !== 'ALL' && cls.grade !== params.targetGrade) return cls;
+        affected += 1;
+        const current = cls.hoursByArea[params.areaCode] ?? 0;
+        const nextVal = Math.max(0, Math.min(50, current + params.deltaHours));
+        return {
+          ...cls,
+          hoursByArea: {
+            ...cls.hoursByArea,
+            [params.areaCode]: nextVal,
+          },
+        };
+      });
+      setClasses(nextClasses);
+      persist(schoolLevel, presets, nextClasses, verification);
+      return affected;
+    },
+    [classes, schoolLevel, presets, verification, persist]
+  );
+
+  /**
+   * 파일 업로드 없이 UI에서 학년×반 학급 목록 자동 생성 (+ 특수학급 옵션)
+   */
+  const generateClassGrid = useCallback(
+    (params: { maxGrade: number; classesPerGrade: number; includeSpecialClass: boolean }) => {
+      const zeroHours = Object.fromEntries(SAFETY_7_ORDER.map((c) => [c, 0])) as Record<
+        SafetyArea7Code,
+        number
+      >;
+      const generated: ClassSafetyInput[] = [];
+      for (let g = 1; g <= params.maxGrade; g++) {
+        for (let c = 1; c <= params.classesPerGrade; c++) {
+          generated.push({
+            classId: `${g}학년 ${c}반`,
+            grade: g,
+            classNo: c,
+            hoursByArea: { ...zeroHours },
+          });
+        }
+      }
+      if (params.includeSpecialClass) {
+        generated.push({
+          classId: '특수학급(도움반)',
+          grade: params.maxGrade + 1,
+          classNo: 1,
+          hoursByArea: { ...zeroHours },
+        });
+      }
+      setClasses(generated);
+      setWarnings([]);
+      setLastError(null);
+      setVerification(null);
+      persist(schoolLevel, presets, generated, null);
+      return generated.length;
+    },
+    [schoolLevel, presets, persist]
+  );
+
+  const restoreTrackBFromSnapshot = useCallback(
+    (state: {
+      schoolLevel: SchoolLevel;
+      presets: SafetyArea7Preset[];
+      classes: ClassSafetyInput[];
+      verification: TrackBVerificationResult | null;
+    }) => {
+      setSchoolLevelState(state.schoolLevel);
+      setPresets(state.presets);
+      setClasses(state.classes);
+      setVerification(state.verification);
+      persist(state.schoolLevel, state.presets, state.classes, state.verification);
+    },
+    [persist]
+  );
+
+  const paceRatio = paceMode === 'semester1_50' ? 0.5 : paceMode === 'mid_75' ? 0.75 : 1;
+
   const summary = useMemo(
-    () => aggregateSafety51(classes, presets),
-    [classes, presets]
+    () => aggregateSafety51(classes, presets, paceRatio),
+    [classes, presets, paceRatio]
   );
 
   const runVerificationAndRecommend = useCallback(
@@ -216,6 +317,8 @@ export function useSafety51Tracker() {
     presets,
     updatePresetHours,
     classes,
+    paceMode,
+    setPaceMode,
     summary,
     verification,
     warnings,
@@ -225,6 +328,9 @@ export function useSafety51Tracker() {
     setLastError,
     ingestSafetyFile,
     updateClassAreaHours,
+    bulkAddAreaHours,
+    generateClassGrid,
+    restoreTrackBFromSnapshot,
     loadSampleClasses,
     clearClasses,
     runVerificationAndRecommend,

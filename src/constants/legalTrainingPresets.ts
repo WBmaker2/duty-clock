@@ -1,4 +1,120 @@
-import type { LegalTrainingPreset, MaskRegion } from '../types/dutyClock';
+import type { LegalTrainingPreset, MaskPresetId, MaskRegion } from '../types/dutyClock';
+
+export const VIOLENCE_4_SUB_KEYWORDS: Record<string, string[]> = {
+  VIOLENCE_HARASSMENT: ['성희롱'],
+  VIOLENCE_PROSTITUTION: ['성매매'],
+  VIOLENCE_SEXUAL: ['성폭력', '디지털성범죄'],
+  VIOLENCE_DOMESTIC: ['가정폭력', '교제폭력'],
+};
+
+export interface MaskPresetDefinition {
+  id: MaskPresetId;
+  name: string;
+  description: string;
+  regions: MaskRegion[];
+}
+
+export const MASK_PRESETS: MaskPresetDefinition[] = [
+  {
+    id: 'standard_top',
+    name: '표준 상단 가림막 (기본)',
+    description: '상단 성명·생년월일·좌상단 개인번호 영역 가림',
+    regions: [
+      {
+        id: 'top-pii-strip',
+        label: '상단 성명·생년월일·개인번호 영역',
+        x: 0.08,
+        y: 0.16,
+        width: 0.84,
+        height: 0.16,
+      },
+      {
+        id: 'header-neis-id',
+        label: '좌상단 나이스 개인번호·발급인적 영역',
+        x: 0.04,
+        y: 0.04,
+        width: 0.44,
+        height: 0.1,
+      },
+    ],
+  },
+  {
+    id: 'neti_portrait',
+    name: '중앙교육연수원·에듀넷 (세로)',
+    description: '상단 인적사항(성명·소속·생년월일) 집중 가림',
+    regions: [
+      {
+        id: 'neti-person-box',
+        label: '성명·생년월일·소속 영역',
+        x: 0.08,
+        y: 0.21,
+        width: 0.84,
+        height: 0.14,
+      },
+    ],
+  },
+  {
+    id: 'edu_portrait',
+    name: '시도교육연수원·청렴연수원 (세로)',
+    description: '우상단 인적표 및 좌상단 개인번호 가림',
+    regions: [
+      {
+        id: 'edu-right-pii',
+        label: '우상단 성명·생년월일 표',
+        x: 0.42,
+        y: 0.14,
+        width: 0.52,
+        height: 0.18,
+      },
+      {
+        id: 'edu-left-id',
+        label: '좌상단 개인번호',
+        x: 0.06,
+        y: 0.06,
+        width: 0.36,
+        height: 0.08,
+      },
+    ],
+  },
+  {
+    id: 'cpr_landscape',
+    name: '대한적십자사·심폐소생술 (가로)',
+    description: '가로형 수료증 좌측/상단 성명·생년월일 가림',
+    regions: [
+      {
+        id: 'cpr-top-pii',
+        label: '가로형 성명·생년월일 영역',
+        x: 0.1,
+        y: 0.22,
+        width: 0.8,
+        height: 0.15,
+      },
+    ],
+  },
+  {
+    id: 'top_and_center',
+    name: '강화 가림막 (상단+중앙 인적표)',
+    description: '서식이 불규칙한 외부기관 이수증용 이중 보호',
+    regions: [
+      {
+        id: 'strong-top',
+        label: '상단 개인정보',
+        x: 0.06,
+        y: 0.14,
+        width: 0.88,
+        height: 0.15,
+      },
+      {
+        id: 'strong-mid',
+        label: '중앙 인적사항 우측',
+        x: 0.52,
+        y: 0.32,
+        width: 0.42,
+        height: 0.12,
+      },
+    ],
+  },
+];
 
 export const DEFAULT_LEGAL_TRAINING_PRESETS: LegalTrainingPreset[] = [
   {

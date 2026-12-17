@@ -137,6 +137,7 @@ export async function runCertOcrBatchQueue(options: RunBatchOcrOptions): Promise
 - matchedCategoryCodes: 아래 법정의무교육 코드 중 해당하는 코드 배열 (통합 연수인 경우 복수 매핑 가능, 해당 없으면 ["OTHER"])
   코드 목록: ${JSON.stringify(activeCategoryPresets)}
 - durationMinutes: 총 이수 시간(분 단위 정수, 예: 1시간=60, 1시간 30분=90, 4시간=240)
+- detectedSubAreas: VIOLENCE_4에 해당하는 경우 실제 포함된 세부 영역 배열 (VIOLENCE_HARASSMENT=성희롱, VIOLENCE_PROSTITUTION=성매매, VIOLENCE_SEXUAL=성폭력, VIOLENCE_DOMESTIC=가정폭력. 4대 폭력 통합이면 4개 모두 기입)
 - completionDate: 이수 완료일 (YYYY-MM-DD 형식, 불명확하면 빈 문자열)
 - certificateNo: 발급번호/이수번호 (중복 제출 판별용, 없으면 null)
 - issuer: 발급기관명 (예: 중앙교육연수원, 시도교육연수원 등)
@@ -148,7 +149,9 @@ export async function runCertOcrBatchQueue(options: RunBatchOcrOptions): Promise
         ...batch.flatMap((item) => [
           {
             type: 'text' as const,
-            text: `[${item.certId} / 소유자: ${item.staffAnonId}]`,
+            text: item.sanitizedPdfText
+              ? `[${item.certId} / 소유자: ${item.staffAnonId}]\n(로컬 PDF 텍스트 참고, PII 제거됨): ${item.sanitizedPdfText.slice(0, 600)}`
+              : `[${item.certId} / 소유자: ${item.staffAnonId}]`,
           },
           {
             type: 'image' as const,

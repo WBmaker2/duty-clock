@@ -14,6 +14,7 @@ import { buildContentHpf } from './templates/contentHpf';
 import { buildHeaderXml } from './templates/headerXml';
 import { buildTrackASectionXml } from './templates/trackASectionXml';
 import { buildTrackBSectionXml } from './templates/trackBSectionXml';
+import { buildCombinedSectionXml } from './templates/combinedSectionXml';
 
 const HWPX_MIMETYPE = 'application/hwp+zip';
 
@@ -89,6 +90,33 @@ export async function buildTrackBHwpxReport(params: {
   const previewText = [
     title,
     `전체 학급: ${params.summary.totalClassCount}학급 / 충족: ${params.summary.compliantClassCount}학급 / 미달: ${params.summary.deficitClassCount}학급`,
+  ].join('\n');
+
+  return assembleHwpxArchive({ title, section0Xml, previewText });
+}
+
+export async function buildCombinedHwpxReport(params: {
+  trackASummary: TrackAAggregationSummary;
+  legalPresets: LegalTrainingPreset[];
+  staffMap: LocalStaffMap;
+  includeRealNames: boolean;
+  trackBSummary: TrackBAggregationSummary;
+  safetyPresets: SafetyArea7Preset[];
+  schoolLevel: SchoolLevel;
+  verification: TrackBVerificationResult | null;
+  config: AcademicPeriodConfig;
+}): Promise<Uint8Array> {
+  const generatedDateText = formatKoreanDate(new Date());
+  const title = `${params.config.schoolName} ${params.config.year}학년도 법정의무교육 및 학생 안전교육(51차시) 종합 보고서`;
+  const section0Xml = buildCombinedSectionXml({
+    ...params,
+    generatedDateText,
+  });
+
+  const previewText = [
+    title,
+    `[교직원] ${params.trackASummary.fullyCompliantStaffCount}/${params.trackASummary.totalStaffCount}명 완료 (${params.trackASummary.overallCompletionRate}%)`,
+    `[학생 51차시] ${params.trackBSummary.compliantClassCount}/${params.trackBSummary.totalClassCount}학급 충족 (${params.trackBSummary.overallComplianceRate}%)`,
   ].join('\n');
 
   return assembleHwpxArchive({ title, section0Xml, previewText });

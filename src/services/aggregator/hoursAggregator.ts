@@ -1,5 +1,8 @@
 import { SAFETY_7_ORDER } from '../../constants/safety51Presets';
-import { VIOLENCE_4_SUB_CODES } from '../../constants/legalTrainingPresets';
+import {
+  VIOLENCE_4_SUB_CODES,
+  VIOLENCE_4_SUB_KEYWORDS,
+} from '../../constants/legalTrainingPresets';
 import type {
   AcademicPeriodMode,
   CellStatus,
@@ -14,6 +17,7 @@ import type {
   StaffComplianceRow,
   TrackAAggregationSummary,
   TrackBAggregationSummary,
+  TrainingCycle,
   ValidatedCertificate,
 } from '../../types/dutyClock';
 
@@ -56,12 +60,65 @@ export function normalizeDateString(raw: string): string | null {
 export function isWithinValidPeriod(
   completionDate: string,
   year: number,
-  mode: AcademicPeriodMode
+  mode: AcademicPeriodMode,
+  cycle: TrainingCycle = 'ANNUAL'
 ): boolean {
   const normalized = normalizeDateString(completionDate);
   if (!normalized) return false;
-  const { startDate, endDate } = getAcademicPeriodBounds(year, mode);
+  const lookbackYears = cycle === 'TRIENNIAL' ? 2 : cycle === 'BIENNIAL' ? 1 : 0;
+  const { startDate } = getAcademicPeriodBounds(year - lookbackYears, mode);
+  const { endDate } = getAcademicPeriodBounds(year, mode);
   return normalized >= startDate && normalized <= endDate;
+}
+
+/**
+ * 4대 폭력 세부 영역(성희롱·성매매·성폭력·가정폭력) 판별
+ * - "성희롱 예방 4시간"처럼 단일 영역만 이수한 경우 4/4 완료로 오판하지 않도록
+ *   과정명과 세부 태그에서 실제로 충족한 세부 영역만 추출합니다.
+ */
+export function inferViolence4SubAreas(cert: ParsedCertificate): string[] {
+  // 1. 명시적 세부 태그가 있으면 우선 사용
+  if (cert.detectedSubAreas && cert.detectedSubAreas.length > 0) {
+    return Array.from(
+      new Set(
+        cert.detectedSubAreas.filter((c) =>
+          (VIOLENCE_4_SUB_CODES as readonly string[]).includes(c)
+        )
+      )
+    );
+  }
+
+  // 2. matchedCategoryCodes에 세부 코드가 직접 들어있는 경우
+  const directSubs = cert.matchedCategoryCodes.filter((c) =>
+    (VIOLENCE_4_SUB_CODES as readonly string[]).includes(c)
+  );
+  if (directSubs.length > 0) {
+    return Array.from(new Set(directSubs));
+  }
+
+  const titleNorm = cert.courseTitle.replace(/\s+/g, '');
+  // 3. 통합 4대 폭력 과정 키워드 매칭
+  if (/4대폭력|사대폭력|폭력예방통합|4대예방/.test(titleNorm)) {
+    return [...VIOLENCE_4_SUB_CODES];
+  }
+
+  // 4. 개별 세부 영역 키워드 매칭
+  const matchedSubs: string[] = [];
+  for (const subCode of VIOLENCE_4_SUB_CODES) {
+    const kws = VIOLENCE_4_SUB_KEYWORDS[subCode] ?? [];
+    if (kws.some((kw) => titleNorm.includes(kw))) {
+      matchedSubs.push(subCode);
+    }
+  }
+  if (matchedSubs.length > 0) {
+    return matchedSubs;
+  }
+
+  // 5. 제목에 특정 세부 키워드가 없으면서 240분 이상 통합 연수인 경우 4영역으로 간주
+  if (cert.durationMinutes >= 240) {
+    return [...VIOLENCE_4_SUB_CODES];
+  }
+  return [];
 }
 
 /**
@@ -79,12 +136,17 @@ export function parseDurationToMinutes(input: string | number): number {
     return Number(text);
   }
 
+  // "2시간 (120분)"처럼 괄호 안에 환산 분이 병기된 경우 이중 합산 방지
+  const withoutParens = text.replace(/\([^)]*\)/g, '').trim();
+  const targetText =
+    /(\d+(?:\.\d+)?)\s*(시간|차시|h|hr|hrs)/i.test(withoutParens) ? withoutParens : text;
+
   let totalMinutes = 0;
-  const hourMatch = text.match(/(\d+(?:\.\d+)?)\s*(시간|차시|h|hr|hrs)/i);
+  const hourMatch = targetText.match(/(\d+(?:\.\d+)?)\s*(시간|차시|h|hr|hrs)/i);
   if (hourMatch) {
     totalMinutes += Math.round(Number(hourMatch[1]) * 60);
   }
-  const minMatch = text.match(/(\d+)\s*(분|m|min)/i);
+  const minMatch = targetText.match(/(\d+)\s*(분|m|min)/i);
   if (minMatch) {
     totalMinutes += Number(minMatch[1]);
   }
@@ -108,13 +170,31 @@ export function formatHoursShort(minutes: number): string {
   return `${Number(hours.toFixed(1))}h`;
 }
 
+function getWidestCycleForCert(
+  cert: ParsedCertificate,
+  presets?: LegalTrainingPreset[]
+): TrainingCycle {
+  if (!presets || presets.length === 0) return 'ANNUAL';
+  const presetMap = new Map(presets.map((p) => [p.code, p]));
+  let widest: TrainingCycle = 'ANNUAL';
+  for (const code of cert.matchedCategoryCodes) {
+    const p = presetMap.get(code);
+    if (!p) continue;
+    if (p.cycle === 'TRIENNIAL') return 'TRIENNIAL';
+    if (p.cycle === 'BIENNIAL') widest = 'BIENNIAL';
+  }
+  return widest;
+}
+
 /**
- * 1차 유효성 검증: 유효 연도 필터링 + 동일 발급번호 / 동일 과정·일자 중복 제거
+ * 1차 유효성 검증: 유효 연도(인정 주기 포함) 필터링 + 동일 발급번호 / 동일 과정·일자 중복 제거
+ * - forceInclude=true 인 경우 관리자 예외 인정으로 유효 처리합니다.
  */
 export function validateAndDeduplicateCertificates(
   certificates: ParsedCertificate[],
   year: number,
-  mode: AcademicPeriodMode
+  mode: AcademicPeriodMode,
+  presets?: LegalTrainingPreset[]
 ): ValidatedCertificate[] {
   const seenCertNo = new Map<string, string>(); // key -> first valid certId
   const seenSignature = new Map<string, string>();
@@ -122,6 +202,9 @@ export function validateAndDeduplicateCertificates(
   return certificates.map((cert) => {
     const normalizedDate = normalizeDateString(cert.completionDate);
     if (!normalizedDate) {
+      if (cert.forceInclude) {
+        return { ...cert, isValid: true, excludedReason: null };
+      }
       return {
         ...cert,
         isValid: false,
@@ -129,7 +212,11 @@ export function validateAndDeduplicateCertificates(
       };
     }
 
-    if (!isWithinValidPeriod(normalizedDate, year, mode)) {
+    const cycle = getWidestCycleForCert(cert, presets);
+    if (!isWithinValidPeriod(normalizedDate, year, mode, cycle)) {
+      if (cert.forceInclude) {
+        return { ...cert, completionDate: normalizedDate, isValid: true, excludedReason: null };
+      }
       return {
         ...cert,
         completionDate: normalizedDate,
@@ -142,7 +229,7 @@ export function validateAndDeduplicateCertificates(
     if (cleanedNo.length >= 4) {
       const noKey = `${cert.staffAnonId}::NO::${cleanedNo}`;
       const prevId = seenCertNo.get(noKey);
-      if (prevId) {
+      if (prevId && !cert.forceInclude) {
         return {
           ...cert,
           completionDate: normalizedDate,
@@ -157,7 +244,7 @@ export function validateAndDeduplicateCertificates(
     const normalizedTitle = cert.courseTitle.replace(/\s+/g, '').toLowerCase();
     const sigKey = `${cert.staffAnonId}::SIG::${normalizedTitle}::${normalizedDate}::${cert.durationMinutes}`;
     const prevSigId = seenSignature.get(sigKey);
-    if (prevSigId) {
+    if (prevSigId && !cert.forceInclude) {
       return {
         ...cert,
         completionDate: normalizedDate,
@@ -199,7 +286,7 @@ export function aggregateStaffCompliance(
   const activeCodeSet = new Set(activePresets.map((p) => p.code));
   const hasExpandedViolenceSubPresets = VIOLENCE_4_SUB_CODES.every((c) => activeCodeSet.has(c));
 
-  const validated = validateAndDeduplicateCertificates(certificates, year, mode);
+  const validated = validateAndDeduplicateCertificates(certificates, year, mode, activePresets);
 
   const staffIdSet = new Set<string>(knownStaffAnonIds);
   for (const cert of certificates) {
@@ -209,6 +296,8 @@ export function aggregateStaffCompliance(
 
   // staffAnonId -> code -> accumulated progress
   const progressByStaff = new Map<string, Record<string, StaffAreaProgress>>();
+  // staffAnonId -> fulfilled VIOLENCE_4 sub-area code set
+  const violence4SubSetByStaff = new Map<string, Set<string>>();
 
   for (const staffId of sortedStaffIds) {
     const areaMap: Record<string, StaffAreaProgress> = {};
@@ -227,6 +316,7 @@ export function aggregateStaffCompliance(
       };
     }
     progressByStaff.set(staffId, areaMap);
+    violence4SubSetByStaff.set(staffId, new Set<string>());
   }
 
   for (const cert of validated) {
@@ -238,7 +328,8 @@ export function aggregateStaffCompliance(
     const resolvedCodes: string[] = [];
     for (const rawCode of cert.matchedCategoryCodes) {
       if (rawCode === 'VIOLENCE_4' && hasExpandedViolenceSubPresets && !activeCodeSet.has('VIOLENCE_4')) {
-        resolvedCodes.push(...VIOLENCE_4_SUB_CODES);
+        const detected = inferViolence4SubAreas(cert);
+        resolvedCodes.push(...(detected.length > 0 ? detected : VIOLENCE_4_SUB_CODES));
       } else if (
         (VIOLENCE_4_SUB_CODES as readonly string[]).includes(rawCode) &&
         activeCodeSet.has('VIOLENCE_4') &&
@@ -254,9 +345,19 @@ export function aggregateStaffCompliance(
 
     if (resolvedCodes.length === 0) continue;
 
+    // 4대 폭력 세부 영역 추적
+    if (resolvedCodes.includes('VIOLENCE_4')) {
+      const subSet = violence4SubSetByStaff.get(cert.staffAnonId)!;
+      const detectedSubs = inferViolence4SubAreas(cert);
+      for (const s of detectedSubs) {
+        subSet.add(s);
+      }
+    }
+
     // 복수 영역 통합 이수증 시수 분배
-    // 예: 4대 폭력 통합 연수 240분이 4개 세부 영역에 매핑되면 각 60분 배분
-    const minutesPerArea =
+    // - 명시적 areaMinutesBreakdown이 있으면 해당 시간을 우선 적용하고, 없으면 균등 분배합니다.
+    const breakdown = cert.areaMinutesBreakdown;
+    const defaultMinutesPerArea =
       resolvedCodes.length === 1
         ? cert.durationMinutes
         : Math.floor(cert.durationMinutes / resolvedCodes.length);
@@ -264,7 +365,11 @@ export function aggregateStaffCompliance(
     for (const code of resolvedCodes) {
       const target = areaMap[code];
       if (!target) continue;
-      target.completedMinutes += minutesPerArea;
+      const explicitMin =
+        breakdown && typeof breakdown[code] === 'number' && Number.isFinite(breakdown[code])
+          ? Math.max(0, Math.round(breakdown[code]))
+          : undefined;
+      target.completedMinutes += explicitMin !== undefined ? explicitMin : defaultMinutesPerArea;
       if (!target.certificateIds.includes(cert.certId)) {
         target.certificateIds.push(cert.certId);
       }
@@ -285,6 +390,7 @@ export function aggregateStaffCompliance(
 
   const rows: StaffComplianceRow[] = sortedStaffIds.map((staffAnonId) => {
     const areaMap = progressByStaff.get(staffAnonId)!;
+    const v4SubSet = violence4SubSetByStaff.get(staffAnonId)!;
     let completedCount = 0;
     let totalDeficitMinutes = 0;
     const missingAreaCodes: string[] = [];
@@ -295,7 +401,23 @@ export function aggregateStaffCompliance(
       progress.deficitMinutes = Math.max(0, progress.requiredMinutes - progress.completedMinutes);
       progress.status = getStatusFromProgress(progress.completedMinutes, progress.requiredMinutes);
 
-      if (progress.subAreasTotal && progress.subAreasTotal > 0) {
+      if (preset.code === 'VIOLENCE_4' && progress.subAreasTotal && progress.subAreasTotal > 0) {
+        const unitMin = Math.max(1, Math.round(progress.requiredMinutes / progress.subAreasTotal));
+        const byMinutes = Math.min(
+          progress.subAreasTotal,
+          Math.floor(progress.completedMinutes / unitMin)
+        );
+        // 세부 영역이 1개 이상 판별된 경우: 실제 충족 세부 영역 수와 시수 기반 충족 수 중 최솟값 사용
+        progress.subAreasFulfilled =
+          v4SubSet.size > 0 ? Math.min(v4SubSet.size, byMinutes) : byMinutes;
+
+        // 세부 영역 미충족 시 (예: 성희롱만 240분 이수) 완료로 오판하지 않고 IN_PROGRESS 처리
+        if (progress.completedMinutes > 0 && progress.subAreasFulfilled < progress.subAreasTotal) {
+          progress.status = 'IN_PROGRESS';
+          const missingSubMinutes = (progress.subAreasTotal - progress.subAreasFulfilled) * unitMin;
+          progress.deficitMinutes = Math.max(progress.deficitMinutes, missingSubMinutes);
+        }
+      } else if (progress.subAreasTotal && progress.subAreasTotal > 0) {
         const unitMin = Math.max(1, Math.round(progress.requiredMinutes / progress.subAreasTotal));
         progress.subAreasFulfilled = Math.min(
           progress.subAreasTotal,
@@ -371,15 +493,24 @@ export function aggregateStaffCompliance(
  * Track B: 학생 안전교육 7대 표준안 (51차시) 결정론적 집계기
  * - 총합이 51차시 이상이라도 7개 영역 중 단 1개 영역이라도 기준 시수에 미달하면
  *   정확히 '미달' 및 해당 영역 부족 차시(-Nh)로 판정합니다.
+ * - paceRatio (1.0=연말 100%, 0.75=중간점검 75%, 0.5=1학기말 50%)를 전달하면
+ *   학기 중 진도 점검 기준으로 영역별 필요 시수를 자동 산출합니다.
  */
 export function aggregateSafety51(
   classes: ClassSafetyInput[],
-  presets: SafetyArea7Preset[]
+  presets: SafetyArea7Preset[],
+  paceRatio = 1
 ): TrackBAggregationSummary {
+  const safeRatio = Math.max(0.1, Math.min(1, paceRatio));
+  const scaledPresets = presets.map((p) => ({
+    ...p,
+    requiredHours:
+      safeRatio >= 0.999 ? p.requiredHours : Math.max(1, Math.ceil(p.requiredHours * safeRatio)),
+  }));
   const presetMap = new Map<SafetyArea7Code, SafetyArea7Preset>(
-    presets.map((p) => [p.code, p])
+    scaledPresets.map((p) => [p.code, p])
   );
-  const totalRequiredHours = presets.reduce((sum, p) => sum + p.requiredHours, 0);
+  const totalRequiredHours = scaledPresets.reduce((sum, p) => sum + p.requiredHours, 0);
 
   const areaDeficitSummary = {} as TrackBAggregationSummary['areaDeficitSummary'];
   for (const code of SAFETY_7_ORDER) {

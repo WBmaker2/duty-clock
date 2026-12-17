@@ -2,14 +2,18 @@ import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   EyeOff,
   Filter,
   MessageSquareText,
+  RotateCcw,
   Search,
   SearchCheck,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import type {
   AcademicPeriodConfig,
@@ -17,11 +21,13 @@ import type {
   ParsedCertificate,
   TrackAAggregationSummary,
   UploadedCertItem,
+  ValidatedCertificate,
 } from '../../types/dutyClock';
 import { formatHoursShort } from '../../services/aggregator/hoursAggregator';
 import {
   buildBulkStaffReminderText,
   buildStaffReminderMessage,
+  type ReminderTone,
 } from '../../services/aggregator/reminderBuilder';
 import type { LocalStaffMap } from '../../services/privacy/staffAnonymizer';
 
@@ -33,7 +39,11 @@ interface StaffComplianceMatrixProps {
   revealRealNames: boolean;
   onToggleRevealRealNames: (next: boolean) => void;
   lowConfidenceItems: Array<{ parsed: ParsedCertificate; uploaded?: UploadedCertItem }>;
+  reminderSentLog: Record<string, string>;
+  onMarkReminderSent: (key: string) => void;
   onOpenReview: (parsed: ParsedCertificate) => void;
+  onForceIncludeCert: (cert: ParsedCertificate) => void;
+  onDeleteCert: (certId: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -47,14 +57,32 @@ export function StaffComplianceMatrix({
   revealRealNames,
   onToggleRevealRealNames,
   lowConfidenceItems,
+  reminderSentLog,
+  onMarkReminderSent,
   onOpenReview,
+  onForceIncludeCert,
+  onDeleteCert,
   onNotify,
 }: StaffComplianceMatrixProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [reminderTone, setReminderTone] = useState<ReminderTone>('polite');
+  const [includeLinks, setIncludeLinks] = useState<boolean>(true);
+  const [showExcludedList, setShowExcludedList] = useState(false);
+  const [multiCertPicker, setMultiCertPicker] = useState<{
+    title: string;
+    certs: ValidatedCertificate[];
+  } | null>(null);
 
   const activePresets = useMemo(() => presets.filter((p) => p.enabled), [presets]);
+  const excludedOrOtherCerts = useMemo(
+    () =>
+      summary.validatedCertificates.filter(
+        (c) => !c.isValid || c.matchedCategoryCodes.every((code) => code === 'OTHER')
+      ),
+    [summary.validatedCertificates]
+  );
 
   const filteredRows = useMemo(() => {
     return summary.rows.filter((row) => {
@@ -150,20 +178,97 @@ export function StaffComplianceMatrix({
         </section>
       )}
 
-      {/* 자동 필터링 알림 배너 (유효기간 외 / 중복 발급번호) */}
-      {summary.excludedCount > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-4 py-2.5 text-xs text-slate-700">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 text-indigo-600" aria-hidden="true" />
-            <span>
-              <strong>결정론적 검산 자동 제외:</strong> 총 {summary.excludedCount}건 제외됨 (전년도·유효기간 외{' '}
-              <strong>{summary.outOfPeriodCount}건</strong> · 중복 제출{' '}
-              <strong>{summary.duplicateCount}건</strong>)
-            </span>
+      {/* 자동 필터링 알림 배너 + 제외·미분류 이수증 상세 검수 패널 */}
+      {excludedOrOtherCerts.length > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-slate-100/80 px-4 py-2.5 text-xs text-slate-700 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+              <span>
+                <strong>결정론적 검산 제외·미분류:</strong> 총 {excludedOrOtherCerts.length}건 (전년도·유효기간 외{' '}
+                <strong>{summary.outOfPeriodCount}건</strong> · 중복 제출{' '}
+                <strong>{summary.duplicateCount}건</strong>)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowExcludedList((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <span>{showExcludedList ? '내역 접기' : '제외·미분류 내역 검수'}</span>
+              {showExcludedList ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
           </div>
-          <span className="text-[11px] text-slate-500">
-            유효 이수증 {summary.validatedCertificates.filter((c) => c.isValid).length}건만 집계에 반영되었습니다.
-          </span>
+
+          {showExcludedList && (
+            <div className="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+              {excludedOrOtherCerts.map((cert) => {
+                const reasonBadge =
+                  cert.excludedReason === 'OUT_OF_PERIOD'
+                    ? '유효기간 외'
+                    : cert.excludedReason === 'DUPLICATE'
+                    ? `중복 (${cert.duplicateOfCertId ?? ''})`
+                    : cert.excludedReason === 'INVALID_DATE'
+                    ? '일자 오류'
+                    : '미분류(OTHER)';
+                return (
+                  <div
+                    key={cert.certId}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                          {reasonBadge}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-slate-600">
+                          {cert.certId}
+                        </span>
+                        <span className="font-semibold text-slate-800">
+                          {staffMap.getDisplayName(cert.staffAnonId, revealRealNames)}
+                        </span>
+                        <span className="truncate text-slate-700">{cert.courseTitle}</span>
+                        <span className="text-[11px] text-slate-400">
+                          ({cert.completionDate || '일자없음'} · {cert.durationMinutes}분)
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {!cert.isValid && (
+                        <button
+                          type="button"
+                          onClick={() => onForceIncludeCert({ ...cert, forceInclude: true })}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>예외 인정</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenReview(cert)}
+                        className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        수정
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCert(cert.certId)}
+                        aria-label={`${cert.certId} 삭제`}
+                        className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -207,6 +312,27 @@ export function StaffComplianceMatrix({
               <span>{revealRealNames ? '로컬 실명 표시 중' : '익명 ID 모드 (Zero-PII)'}</span>
             </button>
 
+            {/* 안내 멘트 옵션 (어조 + 연수원 링크) */}
+            <select
+              aria-label="안내 멘트 어조 선택"
+              value={reminderTone}
+              onChange={(e) => setReminderTone(e.target.value as ReminderTone)}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700"
+            >
+              <option value="polite">정중 안내형</option>
+              <option value="urgent">마감 긴급형</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeLinks}
+                onChange={(e) => setIncludeLinks(e.target.checked)}
+                className="h-3.5 w-3.5 rounded text-indigo-600"
+              />
+              <span>연수원 링크</span>
+            </label>
+
             {/* 미이수자 일괄 안내 복사 */}
             <button
               type="button"
@@ -216,7 +342,8 @@ export function StaffComplianceMatrix({
                   summary.rows,
                   config,
                   staffMap,
-                  revealRealNames
+                  revealRealNames,
+                  { tone: reminderTone, includePortalLinks: includeLinks }
                 );
                 copyText(
                   bulk,
@@ -285,7 +412,7 @@ export function StaffComplianceMatrix({
               아직 집계된 교직원 이수증이 없습니다.
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              상단에서 이수증 PDF/이미지를 업로드하거나 [가상 이수증 15건 체험]을 클릭해 바로 확인해 보세요.
+              상단에서 이수증 PDF/이미지를 업로드하거나 [가상 이수증 16건 체험]을 클릭해 바로 확인해 보세요.
             </p>
           </div>
         ) : (
@@ -336,21 +463,29 @@ export function StaffComplianceMatrix({
               <tbody className="divide-y divide-slate-100">
                 {filteredRows.map((row) => {
                   const displayName = staffMap.getDisplayName(row.staffAnonId, revealRealNames);
+                  const staffEntry = staffMap.getEntry(row.staffAnonId);
                   return (
                     <tr key={row.staffAnonId} className="hover:bg-slate-50/70">
                       <th scope="row" className="px-4 py-3 text-left font-semibold text-slate-900">
                         <div>{displayName}</div>
-                        <div className="text-[11px] font-normal text-slate-400">
-                          유효 이수증 {row.certificateCount}건
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-slate-400">
+                          <span>유효 이수증 {row.certificateCount}건</span>
+                          {staffEntry?.exemptNote && (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.2 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                              {staffEntry.exemptNote}
+                            </span>
+                          )}
                         </div>
                       </th>
 
                       {activePresets.map((preset) => {
                         const cell = row.areaMap[preset.code];
-                        const linkedCertId = cell?.certificateIds[0];
-                        const linkedCert = linkedCertId
-                          ? summary.validatedCertificates.find((c) => c.certId === linkedCertId)
-                          : undefined;
+                        const linkedCerts = (cell?.certificateIds ?? [])
+                          .map((id) =>
+                            summary.validatedCertificates.find((c) => c.certId === id)
+                          )
+                          .filter((c): c is ValidatedCertificate => Boolean(c));
+                        const linkedCert = linkedCerts[0];
 
                         let pillClass =
                           'bg-rose-50 text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100';
@@ -371,11 +506,25 @@ export function StaffComplianceMatrix({
                             {linkedCert ? (
                               <button
                                 type="button"
-                                onClick={() => onOpenReview(linkedCert)}
-                                title={`${linkedCert.courseTitle} (${linkedCert.completionDate})`}
+                                onClick={() => {
+                                  if (linkedCerts.length === 1) {
+                                    onOpenReview(linkedCert);
+                                  } else {
+                                    setMultiCertPicker({
+                                      title: `${displayName} · ${preset.shortName} (${linkedCerts.length}건)`,
+                                      certs: linkedCerts,
+                                    });
+                                  }
+                                }}
+                                title={`${linkedCert.courseTitle} (${linkedCert.completionDate})${
+                                  linkedCerts.length > 1 ? ` 외 ${linkedCerts.length - 1}건` : ''
+                                }`}
                                 className={`inline-flex flex-col items-center rounded-lg px-2 py-1 text-[11px] font-semibold tabular-nums transition-colors cursor-pointer ${pillClass}`}
                               >
-                                <span>{label}</span>
+                                <span>
+                                  {label}
+                                  {linkedCerts.length > 1 ? ` (${linkedCerts.length})` : ''}
+                                </span>
                                 {cell.subAreasTotal ? (
                                   <span className="text-[9px] opacity-80">
                                     {cell.subAreasFulfilled}/{cell.subAreasTotal}영역
@@ -408,39 +557,54 @@ export function StaffComplianceMatrix({
                       </td>
 
                       <td className="px-3 py-2.5 text-center no-print">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const msg = buildStaffReminderMessage(
-                              row,
-                              config,
-                              staffMap,
-                              revealRealNames
-                            );
-                            copyText(
-                              msg,
-                              row.staffAnonId,
-                              `${displayName} 안내 멘트를 복사했습니다.`
-                            );
-                          }}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                            row.isFullyCompliant
-                              ? 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-                              : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                          }`}
-                        >
-                          {copiedId === row.staffAnonId ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-600" />
-                              <span>복사됨</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              <span>안내 복사</span>
-                            </>
-                          )}
-                        </button>
+                        {(() => {
+                          const sentKey = `A::${row.staffAnonId}`;
+                          const sentDate = reminderSentLog[sentKey];
+                          return (
+                            <div className="flex flex-col items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const msg = buildStaffReminderMessage(
+                                    row,
+                                    config,
+                                    staffMap,
+                                    revealRealNames,
+                                    { tone: reminderTone, includePortalLinks: includeLinks }
+                                  );
+                                  copyText(
+                                    msg,
+                                    row.staffAnonId,
+                                    `${displayName} 안내 멘트를 복사했습니다.`
+                                  );
+                                  onMarkReminderSent(sentKey);
+                                }}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                                  row.isFullyCompliant
+                                    ? 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                                    : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                }`}
+                              >
+                                {copiedId === row.staffAnonId ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-emerald-600" />
+                                    <span>복사됨</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>안내 복사</span>
+                                  </>
+                                )}
+                              </button>
+                              {sentDate && (
+                                <span className="text-[10px] font-medium text-emerald-700">
+                                  발송 {sentDate}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                     </tr>
                   );
@@ -450,6 +614,52 @@ export function StaffComplianceMatrix({
           </div>
         )}
       </section>
+
+      {/* 다건 이수증 선택 오버레이 */}
+      {multiCertPicker && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 no-print"
+          onClick={() => setMultiCertPicker(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-bold text-slate-900">{multiCertPicker.title}</h3>
+              <button
+                type="button"
+                onClick={() => setMultiCertPicker(null)}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                닫기
+              </button>
+            </div>
+            <div className="mt-3 space-y-2">
+              {multiCertPicker.certs.map((c) => (
+                <button
+                  key={c.certId}
+                  type="button"
+                  onClick={() => {
+                    setMultiCertPicker(null);
+                    onOpenReview(c);
+                  }}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-xs hover:border-indigo-400 hover:bg-indigo-50/40 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-bold text-indigo-700">{c.certId}</span>
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      {c.durationMinutes}분 · {c.completionDate}
+                    </span>
+                  </div>
+                  <div className="mt-1 font-semibold text-slate-900">{c.courseTitle}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">{c.issuer}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

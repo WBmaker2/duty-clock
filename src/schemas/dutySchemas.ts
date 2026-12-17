@@ -8,6 +8,7 @@ export const ParsedCertificateItemSchema = z.object({
   courseTitle: z.string().min(1),
   matchedCategoryCodes: z.array(z.string()).default(['OTHER']),
   durationMinutes: z.number().int().min(0).max(10000),
+  detectedSubAreas: z.array(z.string()).optional(),
   completionDate: z.string().default(''),
   certificateNo: z.string().nullable().default(null),
   issuer: z.string().default('미상'),
@@ -78,6 +79,12 @@ export const certOcrBatchJsonSchema = {
             items: { type: 'string' },
           },
           durationMinutes: { type: 'integer' },
+          detectedSubAreas: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              '4대 폭력 세부 영역 해당 시: VIOLENCE_HARASSMENT, VIOLENCE_PROSTITUTION, VIOLENCE_SEXUAL, VIOLENCE_DOMESTIC',
+          },
           completionDate: { type: 'string', description: 'YYYY-MM-DD 형식' },
           certificateNo: { type: ['string', 'null'] },
           issuer: { type: 'string' },
