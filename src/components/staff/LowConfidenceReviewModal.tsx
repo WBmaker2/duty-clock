@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Loader2, SearchCheck, X, ZoomIn } from 'lucide-react';
+import { CheckCircle2, Loader2, SearchCheck, Trash2, X, ZoomIn } from 'lucide-react';
 import type {
   LegalTrainingPreset,
   ParsedCertificate,
+  StaffMappingEntry,
   UploadedCertItem,
 } from '../../types/dutyClock';
 
@@ -12,9 +13,12 @@ interface LowConfidenceReviewModalProps {
   parsed: ParsedCertificate | null;
   uploaded?: UploadedCertItem;
   presets: LegalTrainingPreset[];
+  staffEntries: StaffMappingEntry[];
+  revealRealNames: boolean;
   hasApiKey: boolean;
   onZoomReverify: (certId: string) => Promise<{ certificate: ParsedCertificate; summary: string }>;
   onSaveVerified: (updated: ParsedCertificate) => void;
+  onDeleteCert: (certId: string) => void;
 }
 
 export function LowConfidenceReviewModal({
@@ -23,9 +27,12 @@ export function LowConfidenceReviewModal({
   parsed,
   uploaded,
   presets,
+  staffEntries,
+  revealRealNames,
   hasApiKey,
   onZoomReverify,
   onSaveVerified,
+  onDeleteCert,
 }: LowConfidenceReviewModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [draft, setDraft] = useState<ParsedCertificate | null>(parsed);
@@ -200,6 +207,27 @@ export function LowConfidenceReviewModal({
 
           {/* 우측: OCR 판독 결과 편집 폼 */}
           <div className="space-y-4 md:col-span-6">
+            {/* 소유자(교직원) 재할당 */}
+            <label className="block">
+              <span className="text-xs font-semibold text-slate-700">귀속 교직원 (소유자 변경 가능)</span>
+              <select
+                value={draft.staffAnonId}
+                onChange={(e) => setDraft({ ...draft, staffAnonId: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+              >
+                {staffEntries.map((s) => (
+                  <option key={s.anonId} value={s.anonId}>
+                    {revealRealNames
+                      ? `${s.realName}${s.department ? `/${s.department}` : ''} (${s.anonId})`
+                      : `${s.anonId}${s.department ? ` · ${s.department}` : ''}`}
+                  </option>
+                ))}
+                {!staffEntries.some((s) => s.anonId === draft.staffAnonId) && (
+                  <option value={draft.staffAnonId}>{draft.staffAnonId}</option>
+                )}
+              </select>
+            </label>
+
             <label className="block">
               <span className="text-xs font-semibold text-slate-700">과정명</span>
               <input
@@ -295,27 +323,104 @@ export function LowConfidenceReviewModal({
                     );
                   })}
               </div>
+
+              {/* 복수 영역 통합 이수증 불균등 시간 배분 (선택) */}
+              {draft.matchedCategoryCodes.filter((c) => c !== 'OTHER').length >= 2 && (
+                <div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50/60 p-3">
+                  <span className="text-[11px] font-bold text-indigo-900">
+                    통합 이수증 영역별 시간 개별 지정 (비워두면 균등 배분)
+                  </span>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    {draft.matchedCategoryCodes
+                      .filter((c) => c !== 'OTHER')
+                      .map((code) => {
+                        const preset = presets.find((p) => p.code === code);
+                        const val = draft.areaMinutesBreakdown?.[code] ?? '';
+                        return (
+                          <label key={code} className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate font-medium text-slate-700">
+                              {preset?.shortName ?? code}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={600}
+                                step={30}
+                                placeholder="균등"
+                                value={val}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setDraft((prev) => {
+                                    if (!prev) return prev;
+                                    const nextMap = { ...(prev.areaMinutesBreakdown ?? {}) };
+                                    if (raw === '') {
+                                      delete nextMap[code];
+                                    } else {
+                                      nextMap[code] = Math.max(0, Number(raw) || 0);
+                                    }
+                                    return {
+                                      ...prev,
+                                      areaMinutesBreakdown:
+                                        Object.keys(nextMap).length > 0 ? nextMap : undefined,
+                                    };
+                                  });
+                                }}
+                                className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-right text-xs tabular-nums"
+                              />
+                              <span className="text-slate-500">분</span>
+                            </div>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              {/* 관리자 예외 인정 토글 */}
+              <label className="mt-3 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.forceInclude)}
+                  onChange={(e) => setDraft({ ...draft, forceInclude: e.target.checked })}
+                  className="h-3.5 w-3.5 rounded text-indigo-600"
+                />
+                <span>유효기간 외 / 중복 자동 제외 무시하고 관리자 예외 인정</span>
+              </label>
             </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3.5">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            onClick={() => {
+              onDeleteCert(draft.certId);
+              onClose();
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
           >
-            닫기
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>이수증 삭제</span>
           </button>
-          <button
-            type="button"
-            onClick={handleConfirm}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-          >
-            <CheckCircle2 className="h-4 w-4" />
-            <span>검수 완료 및 집계 반영</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              닫기
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirm}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              <span>검수 완료 및 집계 반영</span>
+            </button>
+          </div>
         </div>
       </div>
     </dialog>

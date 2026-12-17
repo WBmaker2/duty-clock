@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type { MaskRegion } from '../../types/dutyClock';
+import { scrubPiiFromPdfText } from './localPdfCertParser';
 
 // Vite 번들 환경에서 pdf.js 워커를 안전하게 로드
 let workerConfigured = false;
@@ -19,6 +20,10 @@ function ensurePdfWorker(): void {
 export interface MaskedImageResult {
   maskedBase64Jpeg: string;
   previewDataUrl: string;
+  originalDataUrl: string;
+  sanitizedPdfText?: string;
+  pageNumber?: number;
+  totalPages?: number;
   width: number;
   height: number;
   sourceType: 'pdf' | 'image';
@@ -27,6 +32,7 @@ export interface MaskedImageResult {
 
 const MAX_DIMENSION = 1600;
 const JPEG_QUALITY = 0.82;
+const MAX_PDF_PAGES = 30;
 
 function drawMaskOverlay(
   ctx: CanvasRenderingContext2D,
@@ -73,32 +79,62 @@ function scaleDimensions(origW: number, origH: number): { width: number; height:
   };
 }
 
-async function renderPdfFirstPageToCanvas(file: File): Promise<HTMLCanvasElement> {
+interface RenderedPdfPage {
+  canvas: HTMLCanvasElement;
+  pageNumber: number;
+  totalPages: number;
+  rawText: string;
+}
+
+async function renderPdfAllPagesToCanvases(file: File): Promise<RenderedPdfPage[]> {
   ensurePdfWorker();
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
   const pdf = await loadingTask.promise;
-  const page = await pdf.getPage(1);
+  const totalPages = Math.min(pdf.numPages, MAX_PDF_PAGES);
+  const results: RenderedPdfPage[] = [];
 
-  const unscaledViewport = page.getViewport({ scale: 1 });
-  const targetScale = Math.min(
-    2.2,
-    MAX_DIMENSION / Math.max(unscaledViewport.width, unscaledViewport.height, 1)
-  );
-  const viewport = page.getViewport({ scale: Math.max(1, targetScale) });
+  try {
+    for (let pageNo = 1; pageNo <= totalPages; pageNo++) {
+      const page = await pdf.getPage(pageNo);
 
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(viewport.width);
-  canvas.height = Math.round(viewport.height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D 컨텍스트를 생성할 수 없습니다.');
+      // 1. 디지털 PDF 텍스트 레이어 우선 추출 (실패 시 빈 문자열)
+      let rawText = '';
+      try {
+        const textContent = await page.getTextContent();
+        rawText = textContent.items
+          .map((item) => ('str' in item ? String(item.str) : ''))
+          .join(' ')
+          .replace(/\s{2,}/g, '\n')
+          .trim();
+      } catch {
+        rawText = '';
+      }
 
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // 2. Canvas 렌더링
+      const unscaledViewport = page.getViewport({ scale: 1 });
+      const targetScale = Math.min(
+        2.2,
+        MAX_DIMENSION / Math.max(unscaledViewport.width, unscaledViewport.height, 1)
+      );
+      const viewport = page.getViewport({ scale: Math.max(1, targetScale) });
 
-  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-  await pdf.destroy();
-  return canvas;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D 컨텍스트를 생성할 수 없습니다.');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+      results.push({ canvas, pageNumber: pageNo, totalPages: pdf.numPages, rawText });
+    }
+  } finally {
+    await pdf.destroy();
+  }
+  return results;
 }
 
 async function renderImageFileToCanvas(file: File): Promise<HTMLCanvasElement> {
@@ -127,33 +163,39 @@ async function renderImageFileToCanvas(file: File): Promise<HTMLCanvasElement> {
   }
 }
 
-/**
- * 업로드된 PDF 또는 이미지 이수증을 1600px 이하 JPEG로 압축하고
- * 로컬 Canvas에서 생년월일·개인번호 가림막을 영구 적용합니다.
- */
-export async function processAndMaskCertificateFile(
-  file: File,
+function finalizeMaskedCanvas(
+  sourceCanvas: HTMLCanvasElement,
   maskRegions: MaskRegion[],
-  applyMask: boolean
-): Promise<MaskedImageResult> {
-  const isPdf =
-    file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-
-  const sourceCanvas = isPdf
-    ? await renderPdfFirstPageToCanvas(file)
-    : await renderImageFileToCanvas(file);
-
+  applyMask: boolean,
+  meta: {
+    sourceType: 'pdf' | 'image';
+    pageNumber?: number;
+    totalPages?: number;
+    sanitizedPdfText?: string;
+  }
+): MaskedImageResult {
   const { width, height } = scaleDimensions(sourceCanvas.width, sourceCanvas.height);
 
+  // 원본(로컬 재마스킹용, API 미전송)
+  const originalCanvas = document.createElement('canvas');
+  originalCanvas.width = width;
+  originalCanvas.height = height;
+  const origCtx = originalCanvas.getContext('2d');
+  if (!origCtx) throw new Error('원본 Canvas 2D 컨텍스트를 생성할 수 없습니다.');
+  origCtx.fillStyle = '#ffffff';
+  origCtx.fillRect(0, 0, width, height);
+  origCtx.drawImage(sourceCanvas, 0, 0, width, height);
+  const originalDataUrl = originalCanvas.toDataURL('image/jpeg', 0.78);
+
+  // 마스킹 적용본 (API 전송용)
   const outputCanvas = document.createElement('canvas');
   outputCanvas.width = width;
   outputCanvas.height = height;
   const ctx = outputCanvas.getContext('2d');
   if (!ctx) throw new Error('출력 Canvas 2D 컨텍스트를 생성할 수 없습니다.');
-
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
-  ctx.drawImage(sourceCanvas, 0, 0, width, height);
+  ctx.drawImage(originalCanvas, 0, 0, width, height);
 
   if (applyMask && maskRegions.length > 0) {
     drawMaskOverlay(ctx, width, height, maskRegions);
@@ -166,11 +208,98 @@ export async function processAndMaskCertificateFile(
   return {
     maskedBase64Jpeg,
     previewDataUrl,
+    originalDataUrl,
+    sanitizedPdfText: meta.sanitizedPdfText,
+    pageNumber: meta.pageNumber,
+    totalPages: meta.totalPages,
     width,
     height,
-    sourceType: isPdf ? 'pdf' : 'image',
+    sourceType: meta.sourceType,
     fileSizeBytes: approxBytes,
   };
+}
+
+/**
+ * 업로드된 PDF(전 페이지 자동 분할) 또는 이미지 이수증을 1600px 이하 JPEG로 압축하고
+ * 로컬 Canvas에서 생년월일·개인번호 가림막을 적용합니다.
+ */
+export async function processAndMaskCertificatePages(
+  file: File,
+  maskRegions: MaskRegion[],
+  applyMask: boolean,
+  knownRealNames: string[] = []
+): Promise<MaskedImageResult[]> {
+  const isPdf =
+    file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
+  if (isPdf) {
+    const pages = await renderPdfAllPagesToCanvases(file);
+    return pages.map((p) => {
+      const scrubbed = p.rawText ? scrubPiiFromPdfText(p.rawText, knownRealNames) : undefined;
+      return finalizeMaskedCanvas(p.canvas, maskRegions, applyMask, {
+        sourceType: 'pdf',
+        pageNumber: p.pageNumber,
+        totalPages: p.totalPages,
+        sanitizedPdfText: scrubbed,
+      });
+    });
+  }
+
+  const sourceCanvas = await renderImageFileToCanvas(file);
+  return [
+    finalizeMaskedCanvas(sourceCanvas, maskRegions, applyMask, {
+      sourceType: 'image',
+      pageNumber: 1,
+      totalPages: 1,
+    }),
+  ];
+}
+
+/**
+ * 단일 페이지 호환 래퍼
+ */
+export async function processAndMaskCertificateFile(
+  file: File,
+  maskRegions: MaskRegion[],
+  applyMask: boolean
+): Promise<MaskedImageResult> {
+  const pages = await processAndMaskCertificatePages(file, maskRegions, applyMask);
+  return pages[0];
+}
+
+/**
+ * 로컬에 보관된 원본(originalDataUrl)으로부터 변경된 마스킹 좌표를 즉시 재적용합니다.
+ */
+export async function remaskFromOriginalDataUrl(
+  originalDataUrl: string,
+  maskRegions: MaskRegion[],
+  applyMask: boolean
+): Promise<{ maskedBase64Jpeg: string; previewDataUrl: string; fileSizeBytes: number }> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('원본 미리보기 이미지를 불러올 수 없습니다.'));
+    el.src = originalDataUrl;
+  });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth || img.width;
+  canvas.height = img.naturalHeight || img.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D 컨텍스트를 생성할 수 없습니다.');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  if (applyMask && maskRegions.length > 0) {
+    drawMaskOverlay(ctx, canvas.width, canvas.height, maskRegions);
+  }
+
+  const previewDataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+  const maskedBase64Jpeg = previewDataUrl.replace(/^data:image\/jpeg;base64,/, '');
+  const fileSizeBytes = Math.round((maskedBase64Jpeg.length * 3) / 4);
+  return { maskedBase64Jpeg, previewDataUrl, fileSizeBytes };
 }
 
 /**
@@ -184,7 +313,13 @@ export function generateDemoCertificateImage(params: {
   certificateNo: string;
   blurry?: boolean;
   maskRegions?: MaskRegion[];
-}): { maskedBase64Jpeg: string; previewDataUrl: string; width: number; height: number } {
+}): {
+  maskedBase64Jpeg: string;
+  previewDataUrl: string;
+  originalDataUrl: string;
+  width: number;
+  height: number;
+} {
   const width = 900;
   const height = 1200;
   const canvas = document.createElement('canvas');
@@ -192,7 +327,7 @@ export function generateDemoCertificateImage(params: {
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    return { maskedBase64Jpeg: '', previewDataUrl: '', width, height };
+    return { maskedBase64Jpeg: '', previewDataUrl: '', originalDataUrl: '', width, height };
   }
 
   ctx.fillStyle = '#fffdf7';
@@ -215,8 +350,8 @@ export function generateDemoCertificateImage(params: {
   ctx.font = '24px sans-serif';
   ctx.fillStyle = '#334155';
   ctx.fillText(`발급번호: ${params.certificateNo}`, 95, 250);
-  ctx.fillText('성    명: [로컬 마스킹됨]', 95, 310);
-  ctx.fillText('생년월일: [로컬 마스킹됨]', 95, 360);
+  ctx.fillText('성    명: [로컬 마스킹 대상]', 95, 310);
+  ctx.fillText('생년월일: [로컬 마스킹 대상]', 95, 360);
 
   ctx.font = 'bold 28px sans-serif';
   ctx.fillStyle = '#0f172a';
@@ -238,6 +373,8 @@ export function generateDemoCertificateImage(params: {
     ctx.fillRect(70, 440, 760, 220);
   }
 
+  const originalDataUrl = canvas.toDataURL('image/jpeg', 0.78);
+
   if (params.maskRegions && params.maskRegions.length > 0) {
     drawMaskOverlay(ctx, width, height, params.maskRegions);
   }
@@ -245,6 +382,7 @@ export function generateDemoCertificateImage(params: {
   const previewDataUrl = canvas.toDataURL('image/jpeg', 0.8);
   return {
     previewDataUrl,
+    originalDataUrl,
     maskedBase64Jpeg: previewDataUrl.replace(/^data:image\/jpeg;base64,/, ''),
     width,
     height,

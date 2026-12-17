@@ -8,6 +8,18 @@ export type OcrConfidence = 'HIGH' | 'MEDIUM' | 'LOW_CHECK_NEEDED';
 
 export type CellStatus = 'COMPLETED' | 'IN_PROGRESS' | 'MISSING';
 
+export type TrainingCycle = 'ANNUAL' | 'BIENNIAL' | 'TRIENNIAL';
+
+export type TrackBPaceMode = 'final_100' | 'mid_75' | 'semester1_50';
+
+export type MaskPresetId =
+  | 'standard_top'
+  | 'neti_portrait'
+  | 'edu_portrait'
+  | 'cpr_landscape'
+  | 'top_and_center'
+  | 'custom';
+
 export interface MaskRegion {
   id: string;
   label: string;
@@ -24,10 +36,11 @@ export interface LegalTrainingPreset {
   shortName: string;
   requiredHours: number;
   requiredMinutes: number;
-  cycle: 'ANNUAL' | 'BIENNIAL';
+  cycle: TrainingCycle;
   keywords: string[];
   subAreas?: string[];
   enabled: boolean;
+  isCustom?: boolean;
 }
 
 export type SafetyArea7Code =
@@ -52,6 +65,7 @@ export interface StaffMappingEntry {
   anonId: string;
   realName: string;
   department?: string;
+  exemptNote?: string;
   createdAt: string;
 }
 
@@ -62,7 +76,13 @@ export interface UploadedCertItem {
   sanitizedFileName: string;
   maskedBase64Jpeg: string;
   previewDataUrl: string;
+  /** Original unmasked preview (local browser memory/IndexedDB only, never sent to API) for re-masking */
+  originalDataUrl?: string;
+  /** Locally extracted & PII-scrubbed PDF text layer if available */
+  sanitizedPdfText?: string;
   sourceType: 'pdf' | 'image';
+  pageNumber?: number;
+  totalPages?: number;
   width: number;
   height: number;
   fileSizeBytes: number;
@@ -78,6 +98,10 @@ export interface ParsedCertificate {
   courseTitle: string;
   matchedCategoryCodes: string[];
   durationMinutes: number;
+  /** Optional explicit per-category minute split for non-uniform integrated certificates */
+  areaMinutesBreakdown?: Record<string, number>;
+  /** Detected 4대 폭력 sub-area tags (e.g. VIOLENCE_HARASSMENT) for strict sub-area tracking */
+  detectedSubAreas?: string[];
   completionDate: string; // YYYY-MM-DD
   certificateNo: string | null;
   issuer: string;
@@ -85,6 +109,10 @@ export interface ParsedCertificate {
   ocrNote?: string;
   manuallyVerified?: boolean;
   zoomReverified?: boolean;
+  /** Source of record: Gemini OCR, local zero-cost PDF text parser, or school group training */
+  recordSource?: 'ocr' | 'local_pdf_text' | 'group_training';
+  /** Manual override to include an otherwise excluded (duplicate/out-of-period) certificate */
+  forceInclude?: boolean;
 }
 
 export interface ValidatedCertificate extends ParsedCertificate {
@@ -225,4 +253,5 @@ export interface AcademicPeriodConfig {
   year: number;
   mode: AcademicPeriodMode;
   deadlineDate: string; // YYYY-MM-DD (used in reminder messages)
+  includeApprovalBox?: boolean;
 }

@@ -28,6 +28,40 @@ function buildParagraphXml(text: string, paraPrId = 0, charPrId = 0): string {
   </hp:p>`;
 }
 
+function buildCellParagraphsXml(text: string, paraPrId: number, charPrId: number): string {
+  const lines = text.split('\n');
+  return lines
+    .map(
+      (line) => `            <hp:p id="0" paraPrIDRef="${paraPrId}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
+              <hp:run charPrIDRef="${charPrId}"><hp:t>${escapeXml(line)}</hp:t></hp:run>
+            </hp:p>`
+    )
+    .join('\n');
+}
+
+export function buildApprovalBoxTableXml(tableId: number, totalWidth: number): string {
+  // 우측 정렬 느낌의 결재란(담당·부장·교감·교장) 공문 표
+  const colWidths = distributeColumnWidths(totalWidth, [4.6, 0.7, 1.15, 1.15, 1.15, 1.15]);
+  const rows: TableCellSpec[][] = [
+    [
+      { text: '', borderFillId: 2, paraPrId: 0 },
+      { text: '결재', borderFillId: 3, charPrId: 3, paraPrId: 1 },
+      { text: '담당', borderFillId: 3, charPrId: 3, paraPrId: 1 },
+      { text: '부장', borderFillId: 3, charPrId: 3, paraPrId: 1 },
+      { text: '교감', borderFillId: 3, charPrId: 3, paraPrId: 1 },
+      { text: '교장', borderFillId: 3, charPrId: 3, paraPrId: 1 },
+    ],
+    [
+      { text: '※ 본 집계표는 DutyClock 결정론적 검산기로 자동 생성되었습니다.', borderFillId: 2, paraPrId: 0 },
+      { text: '서명', borderFillId: 3, charPrId: 3, paraPrId: 1 },
+      { text: '', borderFillId: 2, paraPrId: 1 },
+      { text: '', borderFillId: 2, paraPrId: 1 },
+      { text: '', borderFillId: 2, paraPrId: 1 },
+      { text: '', borderFillId: 2, paraPrId: 1 },
+    ],
+  ];
+  return buildTableXml(tableId, colWidths, rows);
+}
 export function distributeColumnWidths(totalWidth: number, ratios: number[]): number[] {
   const ratioSum = ratios.reduce((a, b) => a + b, 0);
   const widths = ratios.map((r) => Math.floor((totalWidth * r) / ratioSum));
@@ -58,9 +92,7 @@ function buildTableXml(
           const pp = cell.paraPrId ?? 1;
           return `        <hp:tc name="" header="${rowIdx === 0 ? 1 : 0}" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="${bf}">
           <hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">
-            <hp:p id="0" paraPrIDRef="${pp}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
-              <hp:run charPrIDRef="${cp}"><hp:t>${escapeXml(cell.text)}</hp:t></hp:run>
-            </hp:p>
+${buildCellParagraphsXml(cell.text, pp, cp)}
           </hp:subList>
           <hp:cellAddr colAddr="${colIdx}" rowAddr="${rowIdx}"/>
           <hp:cellSpan colSpan="1" rowSpan="1"/>
@@ -147,17 +179,22 @@ export function buildTrackASectionXml(params: {
     }),
   ];
 
-  // 3. 교직원별 이수 매트릭스 표
-  const matrixRatios = [1.8, ...activePresets.map(() => 1.0), 1.1];
+  // 3. 교직원별 이수 매트릭스 표 (부서/비고 포함)
+  const hasNotes = summary.rows.some((r) => Boolean(staffMap.getEntry(r.staffAnonId)?.exemptNote));
+  const matrixRatios = hasNotes
+    ? [1.8, ...activePresets.map(() => 1.0), 1.0, 1.3]
+    : [1.8, ...activePresets.map(() => 1.0), 1.1];
   const matrixColWidths = distributeColumnWidths(TRACK_A_CONTENT_WIDTH, matrixRatios);
   const matrixHeader: TableCellSpec[] = [
     { text: includeRealNames ? '성명' : '교직원 ID' },
     ...activePresets.map((p) => ({ text: `${p.shortName}\n(${p.requiredHours}h)` })),
     { text: '달성률' },
+    ...(hasNotes ? [{ text: '비고' }] : []),
   ];
 
   const matrixBody: TableCellSpec[][] = summary.rows.map((row) => {
     const label = staffMap.getExportName(row.staffAnonId, includeRealNames);
+    const entry = staffMap.getEntry(row.staffAnonId);
     const cells: TableCellSpec[] = [{ text: label, charPrId: 3 }];
     for (const p of activePresets) {
       const prog = row.areaMap[p.code];
@@ -181,6 +218,9 @@ export function buildTrackASectionXml(params: {
       borderFillId: row.isFullyCompliant ? 5 : 4,
       charPrId: row.isFullyCompliant ? 3 : 4,
     });
+    if (hasNotes) {
+      cells.push({ text: entry?.exemptNote ?? '-', paraPrId: 0 });
+    }
     return cells;
   });
 
@@ -205,6 +245,7 @@ export function buildTrackASectionXml(params: {
     </hp:run>
   </hp:p>
 ${buildParagraphXml(`집계 기간: ${periodLabel}  |  작성일: ${generatedDateText}  |  표기 기준: ${includeRealNames ? '실명 표기(내부 보고용)' : '익명 ID 표기(Zero-PII)'}`, 2, 0)}
+${config.includeApprovalBox ? buildApprovalBoxTableXml(100, TRACK_A_CONTENT_WIDTH) : ''}
 ${buildParagraphXml('1. 법정의무교육 이수 총괄 현황', 0, 2)}
 ${buildTableXml(101, kpiColWidths, kpiRows)}
 ${buildParagraphXml('2. 법정 영역별 이수 현황', 0, 2)}

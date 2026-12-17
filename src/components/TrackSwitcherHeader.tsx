@@ -2,6 +2,7 @@ import {
   Clock,
   Download,
   FileSpreadsheet,
+  Files,
   KeyRound,
   Settings2,
   ShieldCheck,
@@ -19,7 +20,10 @@ interface TrackSwitcherHeaderProps {
   kpiLabel: string;
   kpiSubtext: string;
   canExport: boolean;
+  canExportCombined: boolean;
   onExportHwpx: () => void;
+  onExportCombinedHwpx: () => void;
+  onExportExcel: () => void;
   onExportCsv: () => void;
   onOpenSettings: () => void;
 }
@@ -33,7 +37,10 @@ export function TrackSwitcherHeader({
   kpiLabel,
   kpiSubtext,
   canExport,
+  canExportCombined,
   onExportHwpx,
+  onExportCombinedHwpx,
+  onExportExcel,
   onExportCsv,
   onOpenSettings,
 }: TrackSwitcherHeaderProps) {
@@ -116,16 +123,37 @@ export function TrackSwitcherHeader({
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>교육청 보고서 .hwpx</span>
+              <span>보고서 .hwpx</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onExportCombinedHwpx}
+              disabled={!canExportCombined}
+              title="교직원 법정의무교육(Track A)과 학생 안전교육 51차시(Track B)를 1개 공문 .hwpx로 통합 출력합니다."
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              <Files className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>통합 .hwpx</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onExportExcel}
+              disabled={!canExport}
+              title="라이브 수식(SUM·AVERAGE·달성률)이 포함된 교육청 보고용 Excel(.xlsx) 워크북을 생성합니다."
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <span>Excel</span>
             </button>
 
             <button
               type="button"
               onClick={onExportCsv}
               disabled={!canExport}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
             >
-              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
               <span>CSV</span>
             </button>
           </div>

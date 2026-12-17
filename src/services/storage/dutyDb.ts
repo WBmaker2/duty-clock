@@ -179,3 +179,24 @@ export async function clearAllTrackAData(): Promise<void> {
   await db.clear('parsedCerts');
   await db.delete('kv', 'staffMapping');
 }
+
+export async function deleteCertRecords(certIds: string[]): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['certificates', 'parsedCerts'], 'readwrite');
+  for (const id of certIds) {
+    await tx.objectStore('certificates').delete(id);
+    await tx.objectStore('parsedCerts').delete(id);
+  }
+  await tx.done;
+}
+
+export async function saveReminderLog(log: Record<string, string>): Promise<void> {
+  const db = await getDb();
+  await db.put('kv', log, 'reminderSentLog');
+}
+
+export async function loadReminderLog(): Promise<Record<string, string>> {
+  const db = await getDb();
+  const data = await db.get('kv', 'reminderSentLog');
+  return data && typeof data === 'object' ? (data as Record<string, string>) : {};
+}

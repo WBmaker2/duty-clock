@@ -7,7 +7,11 @@ import type {
   TrackBVerificationResult,
 } from '../../../types/dutyClock';
 import { escapeXml } from '../xmlEscape';
-import { distributeColumnWidths, TRACK_A_CONTENT_WIDTH } from './trackASectionXml';
+import {
+  buildApprovalBoxTableXml,
+  distributeColumnWidths,
+  TRACK_A_CONTENT_WIDTH,
+} from './trackASectionXml';
 
 const PAGE_WIDTH = 84188;
 const PAGE_HEIGHT = 59528;
@@ -43,11 +47,17 @@ function tblXml(tableId: number, colWidths: number[], rows: CellSpec[][]): strin
           const bf = cell.borderFillId ?? (rIdx === 0 ? 3 : 2);
           const cp = cell.charPrId ?? (rIdx === 0 ? 3 : 0);
           const pp = cell.paraPrId ?? 1;
+          const lineParagraphs = cell.text
+            .split('\n')
+            .map(
+              (line) => `            <hp:p id="0" paraPrIDRef="${pp}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
+              <hp:run charPrIDRef="${cp}"><hp:t>${escapeXml(line)}</hp:t></hp:run>
+            </hp:p>`
+            )
+            .join('\n');
           return `        <hp:tc name="" header="${rIdx === 0 ? 1 : 0}" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="${bf}">
           <hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">
-            <hp:p id="0" paraPrIDRef="${pp}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
-              <hp:run charPrIDRef="${cp}"><hp:t>${escapeXml(cell.text)}</hp:t></hp:run>
-            </hp:p>
+${lineParagraphs}
           </hp:subList>
           <hp:cellAddr colAddr="${cIdx}" rowAddr="${rIdx}"/>
           <hp:cellSpan colSpan="1" rowSpan="1"/>
@@ -215,6 +225,7 @@ export function buildTrackBSectionXml(params: {
     </hp:run>
   </hp:p>
 ${pXml(`학교급 기준: ${SCHOOL_LEVEL_LABELS[schoolLevel]}  |  작성일: ${generatedDateText}`, 2, 0)}
+${config.includeApprovalBox ? buildApprovalBoxTableXml(200, TRACK_B_CONTENT_WIDTH) : ''}
 ${pXml('1. 학생 안전교육(51차시) 이수 총괄 현황', 0, 2)}
 ${tblXml(201, kpiWidths, kpiRows)}
 ${pXml('2. 학급별 7대 안전교육 영역 이수 실적표 (영역별 개별 충족 기준)', 0, 2)}

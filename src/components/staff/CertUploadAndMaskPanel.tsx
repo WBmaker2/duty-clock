@@ -5,13 +5,17 @@ import {
   Loader2,
   Play,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
   CheckCircle2,
   AlertTriangle,
+  Users,
+  CheckSquare,
 } from 'lucide-react';
-import type { MaskRegion, UploadedCertItem } from '../../types/dutyClock';
+import { MASK_PRESETS } from '../../constants/legalTrainingPresets';
+import type { MaskPresetId, MaskRegion, UploadedCertItem } from '../../types/dutyClock';
 import type { BatchQueueProgress } from '../../services/gemini/certOcrBatchQueue';
 
 interface CertUploadAndMaskPanelProps {
@@ -20,14 +24,19 @@ interface CertUploadAndMaskPanelProps {
   mappedStaffCount: number;
   applyMask: boolean;
   onToggleMask: (next: boolean) => void;
+  maskPresetId: MaskPresetId;
+  onSelectMaskPreset: (id: MaskPresetId) => void;
   maskRegions: MaskRegion[];
   onChangeMaskTopHeight: (heightRatio: number) => void;
+  onOpenMaskEditor: () => void;
+  onOpenRosterModal: (tab: 'roster' | 'group') => void;
   isMasking: boolean;
   maskingStatus: string;
   isRunningOcr: boolean;
   queueProgress: BatchQueueProgress | null;
   hasApiKey: boolean;
   lastError: string | null;
+  lastInfoMessage: string | null;
   onFilesSelected: (files: FileList | File[]) => void;
   onStartOcr: () => void;
   onStopOcr: () => void;
@@ -41,14 +50,19 @@ export function CertUploadAndMaskPanel({
   mappedStaffCount,
   applyMask,
   onToggleMask,
+  maskPresetId,
+  onSelectMaskPreset,
   maskRegions,
   onChangeMaskTopHeight,
+  onOpenMaskEditor,
+  onOpenRosterModal,
   isMasking,
   maskingStatus,
   isRunningOcr,
   queueProgress,
   hasApiKey,
   lastError,
+  lastInfoMessage,
   onFilesSelected,
   onStartOcr,
   onStopOcr,
@@ -81,6 +95,24 @@ export function CertUploadAndMaskPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenRosterModal('roster')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Users className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+            <span>교직원 명부 ({mappedStaffCount}명)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenRosterModal('group')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+          >
+            <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>교내 집합연수 일괄 등록</span>
+          </button>
+
           <button
             type="button"
             onClick={onLoadDemo}
@@ -167,7 +199,7 @@ export function CertUploadAndMaskPanel({
                 </button>
               </div>
               <p className="mt-2.5 text-[11px] text-slate-500">
-                파일을 여기에 끌어다 놓아도 됩니다 · PDF 1페이지 자동 이미지화(최대 1600px JPEG 압축)
+                멀티페이지 PDF 전 페이지 자동 분할 · 디지털 PDF는 텍스트 레이어 로컬 0원 즉시 판독 우선 적용
               </p>
             </>
           )}
@@ -193,19 +225,46 @@ export function CertUploadAndMaskPanel({
             </div>
 
             {applyMask && (
-              <div className="flex items-center gap-3">
-                <span className="shrink-0 text-[11px] text-slate-600">
-                  상단 가림막 높이 ({mainStripHeight}%)
-                </span>
-                <input
-                  type="range"
-                  min={8}
-                  max={30}
-                  value={mainStripHeight}
-                  onChange={(e) => onChangeMaskTopHeight(Number(e.target.value) / 100)}
-                  aria-label="상단 개인정보 가림막 높이 비율"
-                  className="h-1.5 flex-1 accent-emerald-600"
-                />
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="발급기관별 마스킹 프리셋"
+                    value={maskPresetId}
+                    onChange={(e) => onSelectMaskPreset(e.target.value as MaskPresetId)}
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700"
+                  >
+                    {MASK_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                    {maskPresetId === 'custom' && (
+                      <option value="custom">사용자 지정 가림막 ({maskRegions.length}개)</option>
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={onOpenMaskEditor}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>드래그 편집·재적용</span>
+                  </button>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="shrink-0 text-[11px] text-slate-600">
+                    상단 가림막 높이 ({mainStripHeight}%)
+                  </span>
+                  <input
+                    type="range"
+                    min={8}
+                    max={30}
+                    value={mainStripHeight}
+                    onChange={(e) => onChangeMaskTopHeight(Number(e.target.value) / 100)}
+                    aria-label="상단 개인정보 가림막 높이 비율"
+                    className="h-1.5 flex-1 accent-emerald-600"
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -298,6 +357,13 @@ export function CertUploadAndMaskPanel({
           <span>
             실제 Gemini 배치 OCR을 실행하려면 상단 <strong>[API 키 설정]</strong>에서 Google AI Studio 키를 입력해 주세요.
           </span>
+        </div>
+      )}
+
+      {lastInfoMessage && (
+        <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+          <span>{lastInfoMessage}</span>
         </div>
       )}
 

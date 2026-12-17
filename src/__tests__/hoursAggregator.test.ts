@@ -155,4 +155,105 @@ describe('hoursAggregator (Track A & Track B 결정론적 집계기)', () => {
     expect(cls.areas.OCCUPATION.status).toBe('IN_PROGRESS');
     expect(cls.totalDeficitHours).toBe(1);
   });
+
+  it('성희롱 예방만 4시간(240분) 이수한 경우 4대 폭력 4/4 완료로 오판하지 않고 1/4 진행중으로 판정한다', () => {
+    const presets = cloneDefaultLegalPresets();
+    const singleSubCert: ParsedCertificate = {
+      certId: 'CERT-V1',
+      staffAnonId: '교직원 01',
+      courseTitle: '직장 내 성희롱 예방 심화 과정',
+      matchedCategoryCodes: ['VIOLENCE_4'],
+      durationMinutes: 240,
+      completionDate: '2026-06-15',
+      certificateNo: 'NETI-2026-5555',
+      issuer: '중앙교육연수원',
+      ocrConfidence: 'HIGH',
+    };
+
+    const summary = aggregateStaffCompliance([singleSubCert], presets, 2026, 'academic_year');
+    const v4 = summary.rows[0].areaMap.VIOLENCE_4;
+    expect(v4.subAreasFulfilled).toBe(1);
+    expect(v4.subAreasTotal).toBe(4);
+    expect(v4.status).toBe('IN_PROGRESS');
+    expect(v4.deficitMinutes).toBeGreaterThanOrEqual(180);
+  });
+
+  it('불균등 통합연수(areaMinutesBreakdown), 2년 주기(BIENNIAL), 예외 인정(forceInclude)이 정확히 반영된다', () => {
+    const presets = cloneDefaultLegalPresets().map((p) =>
+      p.code === 'CPR' ? { ...p, cycle: 'BIENNIAL' as const } : p
+    );
+
+    const certs: ParsedCertificate[] = [
+      {
+        certId: 'CERT-UNEQUAL',
+        staffAnonId: '교직원 01',
+        courseTitle: '아동학대·청렴 통합연수 (1h + 2h)',
+        matchedCategoryCodes: ['CHILD_ABUSE', 'INTEGRITY'],
+        durationMinutes: 180,
+        areaMinutesBreakdown: { CHILD_ABUSE: 60, INTEGRITY: 120 },
+        completionDate: '2026-05-01',
+        certificateNo: 'MIX-01',
+        issuer: '시도교육연수원',
+        ocrConfidence: 'HIGH',
+      },
+      {
+        certId: 'CERT-BIENNIAL',
+        staffAnonId: '교직원 01',
+        courseTitle: '교직원 심폐소생술 실습',
+        matchedCategoryCodes: ['CPR'],
+        durationMinutes: 180,
+        completionDate: '2025-10-10', // 전년도지만 BIENNIAL이므로 2026학년도 유효!
+        certificateNo: 'KRC-2025-01',
+        issuer: '대한적십자사',
+        ocrConfidence: 'HIGH',
+      },
+      {
+        certId: 'CERT-FORCE',
+        staffAnonId: '교직원 01',
+        courseTitle: '개인정보보호 교육 (전년도 예외 인정)',
+        matchedCategoryCodes: ['PRIVACY'],
+        durationMinutes: 60,
+        completionDate: '2025-09-01',
+        certificateNo: 'PRIV-2025-01',
+        issuer: '중앙교육연수원',
+        ocrConfidence: 'HIGH',
+        forceInclude: true,
+      },
+    ];
+
+    const summary = aggregateStaffCompliance(certs, presets, 2026, 'academic_year');
+    const row = summary.rows[0];
+    expect(row.areaMap.CHILD_ABUSE.completedMinutes).toBe(60);
+    expect(row.areaMap.INTEGRITY.completedMinutes).toBe(120);
+    expect(row.areaMap.INTEGRITY.status).toBe('COMPLETED');
+    expect(row.areaMap.CPR.status).toBe('COMPLETED');
+    expect(row.areaMap.PRIVACY.status).toBe('COMPLETED');
+  });
+
+  it('Track B 1학기 말(50%) 점검 모드에서는 영역별 목표 시수가 절반(올림)으로 계산된다', () => {
+    const elemPresets = getSafety51Presets('elementary');
+    const summary = aggregateSafety51(
+      [
+        {
+          classId: '1학년 1반',
+          grade: 1,
+          classNo: 1,
+          hoursByArea: {
+            LIFE: 6,
+            TRAFFIC: 6,
+            VIOLENCE: 4,
+            DRUG_CYBER: 5,
+            DISASTER: 3,
+            OCCUPATION: 1,
+            FIRST_AID: 1,
+          },
+        },
+      ],
+      elemPresets,
+      0.5
+    );
+    expect(summary.rows[0].isCompliant).toBe(true);
+    expect(summary.rows[0].areas.LIFE.requiredHours).toBe(6);
+    expect(summary.rows[0].areas.OCCUPATION.requiredHours).toBe(1);
+  });
 });

@@ -109,10 +109,10 @@ export async function generateTrackBSupplementPlans(params: {
     };
   }
 
-  const prompt = `당신은 대한민국 학교 안전교육 7대 표준안(51차시) 전문 컨설턴트입니다.
+  const prompt = `당신은 대한민국 학교 안전교육 7대 표준안(51차시) 및 2022 개정 교육과정 연계 전문 컨설턴트입니다.
 학교급: ${SCHOOL_LEVEL_LABELS[params.schoolLevel]}
 아래 미달 학급 데이터를 먼저 Python code_execution으로 교차 검산(학급 수, 영역별 최대 부족 차시 검증)한 뒤,
-부족한 각 안전영역별로 현장 교사가 즉시 창의적 체험활동이나 교과 연계 시간에 활용할 수 있는 보충 수업안을 최대 부족 차시 수만큼 설계해 JSON으로 반환해 주세요.
+부족한 각 안전영역별로 현장 교사가 즉시 창의적 체험활동이나 교과 연계(예: 바른생활/안전한생활/사회/체육/보건/기술·가정/진로) 시간에 활용해 나이스 안전교육 실적으로 입력할 수 있는 보충 수업안을 최대 부족 차시 수만큼 설계해 JSON으로 반환해 주세요.
 
 미달 학급 데이터:
 ${JSON.stringify(deficitClasses, null, 2)}
@@ -120,7 +120,7 @@ ${JSON.stringify(deficitClasses, null, 2)}
 요구사항:
 1. verificationSummary: Python 검산 결과 요약 (미달 학급 수, 가장 시급한 영역 명시)
 2. deficitClassCountVerified: 검산된 미달 학급 수 정수
-3. recommendations: 부족한 영역별로 묶어 targetClasses, neededHours(해당 영역 최대 부족 차시), lessons(차시별 제목·학습목표·주요활동·준비물·수업시간·추천자료) 작성.`;
+3. recommendations: 부족한 영역별로 묶어 targetClasses, neededHours(해당 영역 최대 부족 차시), lessons(차시별 제목·학습목표·주요활동·준비물·수업시간·referenceResource에 학교안전정보센터(schoolsafe.kr) 단원 및 교과·창체 연계 방안 명시) 작성.`;
 
   const raw = await runStructuredInteraction<unknown>({
     apiKey: params.apiKey,

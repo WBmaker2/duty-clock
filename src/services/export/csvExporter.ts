@@ -85,6 +85,26 @@ export function buildTrackBCsv(params: {
   return rowsToBomCsv([header, ...dataRows]);
 }
 
+export function buildStaffRosterCsvTemplate(): string {
+  return rowsToBomCsv([
+    ['성명', '부서/직종', '비고'],
+    ['김민지', '교원(1학년)', ''],
+    ['이준호', '교원(3학년)', ''],
+    ['박서연', '행정실', ''],
+    ['최현우', '교육공무직', '하반기 복직'],
+  ]);
+}
+
+export function buildTrackBSafetyCsvTemplate(presets: SafetyArea7Preset[]): string {
+  const presetMap = new Map(presets.map((p) => [p.code, p]));
+  return rowsToBomCsv([
+    ['학급', ...SAFETY_7_ORDER.map((code) => presetMap.get(code)!.name)],
+    ['1학년 1반', ...SAFETY_7_ORDER.map((code) => presetMap.get(code)!.requiredHours)],
+    ['1학년 2반', ...SAFETY_7_ORDER.map((code) => Math.max(0, presetMap.get(code)!.requiredHours - 1))],
+    ['2학년 1반', ...SAFETY_7_ORDER.map((code) => presetMap.get(code)!.requiredHours)],
+  ]);
+}
+
 export function downloadCsvText(csvContent: string, fileName: string): void {
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

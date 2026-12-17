@@ -11,7 +11,10 @@ import {
   buildTrackBHwpxReport,
 } from '../services/hwpx/dutyReportHwpxBuilder';
 import { TRACK_A_CONTENT_WIDTH } from '../services/hwpx/templates/trackASectionXml';
-import { extractClassSafetyFromHwpx } from '../services/parsers/hwpxTableExtractor';
+import {
+  extractClassSafetyFromHwpx,
+  extractTablesFromSectionXml,
+} from '../services/parsers/hwpxTableExtractor';
 import { LocalStaffMap } from '../services/privacy/staffAnonymizer';
 import type { AcademicPeriodConfig } from '../types/dutyClock';
 
@@ -158,5 +161,69 @@ describe('dutyReportHwpxBuilder (.hwpx ZIP/OWPML 구조 및 양방향 정합성)
     expect(extracted.classes[0].hoursByArea.LIFE).toBe(14);
     expect(extracted.classes[1].classId).toBe('3학년 2반');
     expect(extracted.classes[1].hoursByArea.OCCUPATION).toBe(2);
+  });
+
+  it('HWPX 헤더 셀 줄바꿈이 복수 <hp:p>로 분리되고, 결재란 옵션 및 병합 셀(colSpan/rowSpan) 표 파싱이 정확히 동작한다', async () => {
+    const presets = cloneDefaultLegalPresets();
+    const staffMap = new LocalStaffMap();
+    const anon1 = staffMap.getOrCreateAnonId('홍길동', '교원', '신규');
+    const summary = aggregateStaffCompliance([], presets, 2026, 'academic_year', [anon1]);
+
+    const bytes = await buildTrackAHwpxReport({
+      summary,
+      presets,
+      config: { ...TEST_CONFIG, includeApprovalBox: true },
+      staffMap,
+      includeRealNames: true,
+    });
+
+    const zip = await JSZip.loadAsync(bytes);
+    const section0 = await zip.file('Contents/section0.xml')!.async('string');
+    // 결재란 포함 확인
+    expect(section0).toContain('<hp:t>결재</hp:t>');
+    expect(section0).toContain('<hp:t>교장</hp:t>');
+    // 셀 헤더의 줄바꿈이 <hp:t> 내부 리터럴 \n 없이 별도 <hp:p>로 분리되었는지 확인
+    expect(section0).not.toMatch(/<hp:t>[^<]*\n[^<]*<\/hp:t>/);
+
+    // 2단 병합 헤더(rowSpan=2 학급 열 + colSpan=3 상위 그룹) HWPX 표 파싱 검증
+    const mergedSectionXml = `
+      <hs:sec>
+        <hp:tbl id="1">
+          <hp:tr>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>학급</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="2"/></hp:tc>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>안전교육 7대 표준안</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="1" rowAddr="0"/><hp:cellSpan colSpan="3" rowSpan="1"/></hp:tc>
+          </hp:tr>
+          <hp:tr>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>생활안전</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="1" rowAddr="1"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>교통안전</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="2" rowAddr="1"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>응급처치</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="3" rowAddr="1"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>
+          </hp:tr>
+          <hp:tr>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>1학년 3반</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="2"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>12차시</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="1" rowAddr="2"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>11차시</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="2" rowAddr="2"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>
+            <hp:tc><hp:subList><hp:p><hp:run><hp:t>2차시</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="3" rowAddr="2"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc>
+          </hp:tr>
+        </hp:tbl>
+      </hs:sec>
+    `;
+
+    const grid = extractTablesFromSectionXml(mergedSectionXml);
+    expect(grid).toHaveLength(1);
+    expect(grid[0][1][0]).toBe('학급');
+    expect(grid[0][1][1]).toBe('생활안전');
+    expect(grid[0][2][0]).toBe('1학년 3반');
+    expect(grid[0][2][3]).toBe('2차시');
+
+    // JSZip으로 래핑하여 extractClassSafetyFromHwpx까지 종단 검증
+    const mockZip = new JSZip();
+    mockZip.file('Contents/section0.xml', mergedSectionXml);
+    const mockBytes = await mockZip.generateAsync({ type: 'uint8array' });
+    const parsed = await extractClassSafetyFromHwpx(mockBytes);
+    expect(parsed.classes).toHaveLength(1);
+    expect(parsed.classes[0].classId).toBe('1학년 3반');
+    expect(parsed.classes[0].hoursByArea.LIFE).toBe(12);
+    expect(parsed.classes[0].hoursByArea.TRAFFIC).toBe(11);
+    expect(parsed.classes[0].hoursByArea.FIRST_AID).toBe(2);
   });
 });

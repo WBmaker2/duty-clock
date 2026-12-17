@@ -52,4 +52,20 @@ describe('staffAnonymizer (Zero-PII 로컬 익명화 매퍼)', () => {
     expect(rrnCheck.safe).toBe(false);
     expect(rrnCheck.leakedTokens).toContain('900101-1234567');
   });
+
+  it('명부 일괄 등록 시 동명이인을 부서/직종으로 구분하고 내보내기 시 부서를 병기한다', () => {
+    const map = new LocalStaffMap();
+    const res = map.importRosterLines(
+      '성명,부서,비고\n김민지,교원(1학년)\n김민지,행정실,신규발령\n정다은,교육공무직,육아휴직'
+    );
+    expect(res.addedCount).toBe(3);
+    expect(res.totalCount).toBe(3);
+
+    const entries = map.getAllEntries();
+    expect(entries).toHaveLength(3);
+    expect(map.getExportName(entries[0].anonId, true)).toBe('김민지(교원(1학년))');
+    expect(map.getExportName(entries[1].anonId, true)).toBe('김민지(행정실)');
+    expect(map.getExportName(entries[2].anonId, true)).toBe('정다은');
+    expect(entries[2].exemptNote).toBe('육아휴직');
+  });
 });

@@ -138,10 +138,21 @@ export class LocalStaffMap {
   private anonToEntry = new Map<string, StaffMappingEntry>();
   private counter = 0;
 
+  private buildCompositeKey(realName: string, department?: string): string {
+    const cleanName = realName.trim() || '미분류 교직원';
+    const cleanDept = department?.trim() ?? '';
+    return cleanDept ? `${cleanName}::${cleanDept}` : cleanName;
+  }
+
   constructor(initialEntries?: StaffMappingEntry[]) {
     if (initialEntries) {
       for (const entry of initialEntries) {
-        this.nameToEntry.set(entry.realName, entry);
+        const key = this.buildCompositeKey(entry.realName, entry.department);
+        this.nameToEntry.set(key, entry);
+        // Also keep plain realName index if not already taken (helps file matching)
+        if (!this.nameToEntry.has(entry.realName)) {
+          this.nameToEntry.set(entry.realName, entry);
+        }
         this.anonToEntry.set(entry.anonId, entry);
         const match = entry.anonId.match(/(\d+)$/);
         if (match) {
@@ -153,15 +164,37 @@ export class LocalStaffMap {
 
   /**
    * 실명을 익명 ID(`교직원 01`)로 매핑하거나 기존 익명 ID를 반환합니다.
+   * - department(직종/부서)가 함께 주어지면 동명이인(`김민지/교원`, `김민지/행정실`)을 별도 교직원으로 구분합니다.
    */
-  getOrCreateAnonId(realName: string, department?: string): string {
+  getOrCreateAnonId(realName: string, department?: string, exemptNote?: string): string {
     const trimmed = realName.trim() || '미분류 교직원';
-    const existing = this.nameToEntry.get(trimmed);
-    if (existing) {
-      if (department && !existing.department) {
-        existing.department = department;
+    const dept = department?.trim() || undefined;
+    const compositeKey = this.buildCompositeKey(trimmed, dept);
+
+    // 1. 정확히 일치하는 복합 키(성명+부서) 우선 탐색
+    const exactMatch = this.nameToEntry.get(compositeKey);
+    if (exactMatch) {
+      if (exemptNote && !exactMatch.exemptNote) {
+        exactMatch.exemptNote = exemptNote.trim();
       }
-      return existing.anonId;
+      return exactMatch.anonId;
+    }
+
+    // 2. 부서 없이 조회 시(파일명 자동 매칭 등) 동일 실명 첫 번째 항목 재사용
+    if (!dept) {
+      const plainMatch = this.nameToEntry.get(trimmed);
+      if (plainMatch) {
+        return plainMatch.anonId;
+      }
+    } else {
+      // 기존에 부서 없이 등록된 동일 실명 항목이 있으면 부서 보강
+      const plainMatch = this.nameToEntry.get(trimmed);
+      if (plainMatch && !plainMatch.department) {
+        plainMatch.department = dept;
+        if (exemptNote) plainMatch.exemptNote = exemptNote.trim();
+        this.nameToEntry.set(compositeKey, plainMatch);
+        return plainMatch.anonId;
+      }
     }
 
     this.counter += 1;
@@ -169,12 +202,46 @@ export class LocalStaffMap {
     const entry: StaffMappingEntry = {
       anonId,
       realName: trimmed,
-      department,
+      department: dept,
+      exemptNote: exemptNote?.trim() || undefined,
       createdAt: new Date().toISOString(),
     };
-    this.nameToEntry.set(trimmed, entry);
+    this.nameToEntry.set(compositeKey, entry);
+    if (!this.nameToEntry.has(trimmed)) {
+      this.nameToEntry.set(trimmed, entry);
+    }
     this.anonToEntry.set(anonId, entry);
     return anonId;
+  }
+
+  /**
+   * 교직원 명부(CSV/줄바꿈 텍스트) 일괄 등록
+   * 형식 예: "홍길동", "홍길동, 교원", "홍길동, 행정실, 육아휴직"
+   */
+  importRosterLines(rawText: string): { addedCount: number; totalCount: number } {
+    const lines = rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let addedCount = 0;
+
+    for (const line of lines) {
+      const cols = line
+        .split(/[,\t|]/)
+        .map((c) => c.trim().replace(/^["']|["']$/g, ''))
+        .filter((c, i) => i === 0 ? Boolean(c) : true);
+      const name = cols[0];
+      if (!name || /^(성명|이름|교직원명|name)$/i.test(name)) continue;
+      const dept = cols[1] || undefined;
+      const note = cols[2] || undefined;
+      const before = this.anonToEntry.size;
+      this.getOrCreateAnonId(name, dept, note);
+      if (this.anonToEntry.size > before) {
+        addedCount += 1;
+      }
+    }
+
+    return { addedCount, totalCount: this.anonToEntry.size };
   }
 
   /**
@@ -197,30 +264,72 @@ export class LocalStaffMap {
     return { staffAnonId, sanitizedFileName };
   }
 
+  getEntry(anonId: string): StaffMappingEntry | undefined {
+    return this.anonToEntry.get(anonId);
+  }
+
   getRealName(anonId: string): string | undefined {
     return this.anonToEntry.get(anonId)?.realName;
   }
 
   getDisplayName(anonId: string, revealRealName: boolean): string {
-    if (!revealRealName) return anonId;
-    const realName = this.getRealName(anonId);
-    return realName ? `${realName} (${anonId})` : anonId;
+    const entry = this.anonToEntry.get(anonId);
+    if (!revealRealName) {
+      return entry?.department ? `${anonId} · ${entry.department}` : anonId;
+    }
+    if (!entry) return anonId;
+    const deptSuffix = entry.department ? `/${entry.department}` : '';
+    return `${entry.realName}${deptSuffix} (${anonId})`;
   }
 
   getExportName(anonId: string, includeRealName: boolean): string {
     if (!includeRealName) return anonId;
-    return this.getRealName(anonId) ?? anonId;
+    const entry = this.anonToEntry.get(anonId);
+    if (!entry) return anonId;
+    // 동명이인이 있을 때만 부서 병기
+    const sameNameCount = Array.from(this.anonToEntry.values()).filter(
+      (e) => e.realName === entry.realName
+    ).length;
+    if (sameNameCount > 1 && entry.department) {
+      return `${entry.realName}(${entry.department})`;
+    }
+    return entry.realName;
+  }
+
+  private rebuildNameIndex(): void {
+    this.nameToEntry.clear();
+    for (const entry of this.anonToEntry.values()) {
+      const compositeKey = this.buildCompositeKey(entry.realName, entry.department);
+      this.nameToEntry.set(compositeKey, entry);
+      if (!this.nameToEntry.has(entry.realName)) {
+        this.nameToEntry.set(entry.realName, entry);
+      }
+    }
   }
 
   updateRealName(anonId: string, newRealName: string): void {
-    const trimmed = newRealName.trim();
-    if (!trimmed) return;
+    this.updateStaffEntry(anonId, { realName: newRealName });
+  }
+
+  updateStaffEntry(
+    anonId: string,
+    patch: { realName?: string; department?: string; exemptNote?: string }
+  ): void {
     const existing = this.anonToEntry.get(anonId);
     if (!existing) return;
-    this.nameToEntry.delete(existing.realName);
-    const updated: StaffMappingEntry = { ...existing, realName: trimmed };
+    const updated: StaffMappingEntry = {
+      ...existing,
+      realName: patch.realName !== undefined ? patch.realName.trim() || existing.realName : existing.realName,
+      department: patch.department !== undefined ? patch.department.trim() || undefined : existing.department,
+      exemptNote: patch.exemptNote !== undefined ? patch.exemptNote.trim() || undefined : existing.exemptNote,
+    };
     this.anonToEntry.set(anonId, updated);
-    this.nameToEntry.set(trimmed, updated);
+    this.rebuildNameIndex();
+  }
+
+  removeStaffEntry(anonId: string): void {
+    this.anonToEntry.delete(anonId);
+    this.rebuildNameIndex();
   }
 
   getAllEntries(): StaffMappingEntry[] {
@@ -230,7 +339,13 @@ export class LocalStaffMap {
   }
 
   getAllRealNames(): string[] {
-    return Array.from(this.nameToEntry.keys()).filter((name) => name !== '미분류 교직원');
+    const unique = new Set<string>();
+    for (const entry of this.anonToEntry.values()) {
+      if (entry.realName && entry.realName !== '미분류 교직원') {
+        unique.add(entry.realName);
+      }
+    }
+    return Array.from(unique);
   }
 
   toSerializable(): StaffMappingEntry[] {
