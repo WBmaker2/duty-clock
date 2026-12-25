@@ -53,7 +53,14 @@ async function getDb(): Promise<IDBPDatabase<DutyClockDBSchema>> {
 
 export function loadApiKey(): string {
   try {
-    return localStorage.getItem(API_KEY_STORAGE) ?? '';
+    const sessionKey = sessionStorage.getItem(API_KEY_STORAGE);
+    const legacyKey = localStorage.getItem(API_KEY_STORAGE);
+    if (legacyKey !== null) {
+      // 예전 버전이 계속 남겨 둔 키는 현재 창으로 옮기고 지운다.
+      if (!sessionKey) sessionStorage.setItem(API_KEY_STORAGE, legacyKey);
+      localStorage.removeItem(API_KEY_STORAGE);
+    }
+    return sessionKey || legacyKey || '';
   } catch {
     return '';
   }
@@ -62,10 +69,11 @@ export function loadApiKey(): string {
 export function saveApiKey(key: string): void {
   try {
     const trimmed = key.trim();
+    localStorage.removeItem(API_KEY_STORAGE);
     if (!trimmed) {
-      localStorage.removeItem(API_KEY_STORAGE);
+      sessionStorage.removeItem(API_KEY_STORAGE);
     } else {
-      localStorage.setItem(API_KEY_STORAGE, trimmed);
+      sessionStorage.setItem(API_KEY_STORAGE, trimmed);
     }
   } catch {
     // ignore storage errors in private mode

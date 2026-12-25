@@ -121,7 +121,7 @@ export function SettingsModal({
               API 키 · 학년도 · 법정 기준 시수 설정
             </h1>
             <p className="text-xs text-slate-500">
-              모든 설정과 API 키는 현재 브라우저(localStorage / IndexedDB)에만 안전하게 저장됩니다.
+              설정은 현재 브라우저에만 저장됩니다. API 키는 현재 창에만 보관되고 창을 닫으면 자동으로 지워집니다.
             </p>
           </div>
           <button
