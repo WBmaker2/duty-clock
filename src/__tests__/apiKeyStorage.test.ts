@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadApiKey, saveApiKey } from '../services/storage/dutyDb';
+import { loadApiKey, loadPublicPcMode, saveApiKey } from '../services/storage/dutyDb';
 
 const KEY = 'duty_clock_gemini_api_key';
 
@@ -28,30 +28,34 @@ afterEach(() => {
 });
 
 describe('Gemini API 키 저장', () => {
-  it('창을 닫으면 지워지는 sessionStorage에만 저장한다', () => {
-    saveApiKey(' AIza-new ');
+  it('공용 PC는 기본으로 해제되어 있고 키를 계속 기억한다', () => {
+    expect(loadPublicPcMode()).toBe(false);
+    saveApiKey(' AIza-new ', false);
+    expect(local.getItem(KEY)).toBe('AIza-new');
+    expect(session.getItem(KEY)).toBeNull();
+    expect(loadApiKey()).toBe('AIza-new');
+  });
+
+  it('공용 PC를 체크하면 창을 닫을 때 지워지는 저장소에만 남긴다', () => {
+    local.setItem(KEY, 'AIza-old');
+    saveApiKey('AIza-new', true);
+    expect(loadPublicPcMode()).toBe(true);
     expect(session.getItem(KEY)).toBe('AIza-new');
     expect(local.getItem(KEY)).toBeNull();
     expect(loadApiKey()).toBe('AIza-new');
   });
 
-  it('예전에 localStorage에 남은 키는 현재 창으로 옮기고 지운다', () => {
-    local.setItem(KEY, 'AIza-old');
-    expect(loadApiKey()).toBe('AIza-old');
-    expect(local.getItem(KEY)).toBeNull();
-    expect(session.getItem(KEY)).toBe('AIza-old');
-  });
-
-  it('현재 창의 키가 있으면 예전 키로 덮어쓰지 않는다', () => {
-    session.setItem(KEY, 'AIza-current');
-    local.setItem(KEY, 'AIza-old');
-    expect(loadApiKey()).toBe('AIza-current');
-    expect(local.getItem(KEY)).toBeNull();
+  it('공용 PC 체크를 풀면 다시 계속 기억한다', () => {
+    saveApiKey('AIza-new', true);
+    saveApiKey('AIza-new', false);
+    expect(loadPublicPcMode()).toBe(false);
+    expect(local.getItem(KEY)).toBe('AIza-new');
+    expect(session.getItem(KEY)).toBeNull();
   });
 
   it('키를 지우면 두 저장소 모두에서 사라진다', () => {
-    session.setItem(KEY, 'AIza-current');
-    local.setItem(KEY, 'AIza-old');
+    session.setItem(KEY, 'AIza-session');
+    local.setItem(KEY, 'AIza-local');
     saveApiKey('');
     expect(session.getItem(KEY)).toBeNull();
     expect(local.getItem(KEY)).toBeNull();

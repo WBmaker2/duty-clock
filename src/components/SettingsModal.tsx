@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { cloneDefaultLegalPresets } from '../constants/legalTrainingPresets';
+import { loadPublicPcMode } from '../services/storage/dutyDb';
 import type {
   AcademicPeriodConfig,
   LegalTrainingPreset,
@@ -20,7 +21,7 @@ interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   apiKey: string;
-  onSaveApiKey: (key: string) => void;
+  onSaveApiKey: (key: string, publicPc: boolean) => void;
   periodConfig: AcademicPeriodConfig;
   onSavePeriodConfig: (config: AcademicPeriodConfig) => void;
   legalPresets: LegalTrainingPreset[];
@@ -44,6 +45,7 @@ export function SettingsModal({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const snapshotFileRef = useRef<HTMLInputElement | null>(null);
   const [draftKey, setDraftKey] = useState(apiKey);
+  const [publicPc, setPublicPc] = useState(loadPublicPcMode);
   const [draftConfig, setDraftConfig] = useState<AcademicPeriodConfig>(periodConfig);
   const [draftPresets, setDraftPresets] = useState<LegalTrainingPreset[]>(legalPresets);
   const [newPresetName, setNewPresetName] = useState('');
@@ -80,6 +82,7 @@ export function SettingsModal({
 
   useEffect(() => {
     setDraftKey(apiKey);
+    setPublicPc(loadPublicPcMode());
     setDraftConfig(periodConfig);
     setDraftPresets(legalPresets);
   }, [open, apiKey, periodConfig, legalPresets]);
@@ -95,7 +98,7 @@ export function SettingsModal({
   }, [open]);
 
   const handleSave = () => {
-    onSaveApiKey(draftKey.trim());
+    onSaveApiKey(draftKey.trim(), publicPc);
     onSavePeriodConfig(draftConfig);
     onSaveLegalPresets(draftPresets);
     onClose();
@@ -121,7 +124,7 @@ export function SettingsModal({
               API 키 · 학년도 · 법정 기준 시수 설정
             </h1>
             <p className="text-xs text-slate-500">
-              설정은 현재 브라우저에만 저장됩니다. API 키는 현재 창에만 보관되고 창을 닫으면 자동으로 지워집니다.
+              모든 설정과 API 키는 현재 브라우저에만 저장됩니다.
             </p>
           </div>
           <button
@@ -153,6 +156,20 @@ export function SettingsModal({
               autoFocus
               className="mt-3 w-full rounded-lg border border-indigo-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
             />
+            <label className="flex cursor-pointer items-start gap-2.5 mt-2">
+              <input
+                type="checkbox"
+                checked={publicPc}
+                onChange={(e) => setPublicPc(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-indigo-600"
+              />
+              <span className="text-xs">
+                <strong className="text-indigo-950">공용 PC (창을 닫으면 API 키 자동 삭제)</strong>
+                <span className="mt-0.5 block text-[11px] text-indigo-800/80">
+                  체크하지 않으면 이 브라우저에 키를 계속 기억합니다.
+                </span>
+              </span>
+            </label>
             <div className="mt-2 flex items-center gap-1.5 text-[11px] text-emerald-800">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
               <span>

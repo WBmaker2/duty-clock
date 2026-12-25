@@ -96,10 +96,10 @@ export function App() {
   const trackA = useCertOcrQueue(periodConfig);
   const trackB = useSafety51Tracker();
 
-  const handleSaveApiKey = (nextKey: string) => {
+  const handleSaveApiKey = (nextKey: string, publicPc: boolean) => {
     setApiKey(nextKey);
-    saveApiKey(nextKey);
-    showToast(nextKey ? 'Gemini API 키가 로컬 브라우저에 저장되었습니다.' : 'API 키가 삭제되었습니다.');
+    saveApiKey(nextKey, publicPc);
+    showToast(nextKey ? 'Gemini API 키를 저장했습니다.' : 'API 키가 삭제되었습니다.');
   };
 
   const handleSavePeriodConfig = (nextCfg: AcademicPeriodConfig) => {
