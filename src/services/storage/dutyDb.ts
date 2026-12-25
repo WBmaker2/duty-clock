@@ -14,6 +14,7 @@ import type {
 const DB_NAME = 'duty-clock-db';
 const DB_VERSION = 1;
 const API_KEY_STORAGE = 'duty_clock_gemini_api_key';
+const PUBLIC_PC_STORAGE = 'duty_clock_public_pc';
 
 interface DutyClockDBSchema {
   certificates: {
@@ -51,22 +52,32 @@ async function getDb(): Promise<IDBPDatabase<DutyClockDBSchema>> {
   return dbPromise;
 }
 
+/** 공용 PC를 체크하면 창을 닫을 때 키를 지우고, 아니면 이 브라우저에 계속 기억한다. */
+export function loadPublicPcMode(): boolean {
+  try {
+    return localStorage.getItem(PUBLIC_PC_STORAGE) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function loadApiKey(): string {
   try {
+    const sessionKey = sessionStorage.getItem(API_KEY_STORAGE);
+    if (sessionKey) return sessionKey;
     return localStorage.getItem(API_KEY_STORAGE) ?? '';
   } catch {
     return '';
   }
 }
 
-export function saveApiKey(key: string): void {
+export function saveApiKey(key: string, publicPc = loadPublicPcMode()): void {
   try {
     const trimmed = key.trim();
-    if (!trimmed) {
-      localStorage.removeItem(API_KEY_STORAGE);
-    } else {
-      localStorage.setItem(API_KEY_STORAGE, trimmed);
-    }
+    localStorage.setItem(PUBLIC_PC_STORAGE, publicPc ? 'true' : 'false');
+    localStorage.removeItem(API_KEY_STORAGE);
+    sessionStorage.removeItem(API_KEY_STORAGE);
+    if (trimmed) (publicPc ? sessionStorage : localStorage).setItem(API_KEY_STORAGE, trimmed);
   } catch {
     // ignore storage errors in private mode
   }
