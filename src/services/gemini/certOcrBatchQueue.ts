@@ -8,7 +8,7 @@ import type {
   UploadedCertItem,
 } from '../../types/dutyClock';
 import type { LocalStaffMap } from '../privacy/staffAnonymizer';
-import { saveParsedCerts, saveUploadedCerts } from '../storage/dutyDb';
+import { loadMaskedBase64ForCert, saveParsedCerts, saveUploadedCerts } from '../storage/dutyDb';
 import { runStructuredInteraction } from './geminiClient';
 
 const MAX_BATCH_COUNT = 4;
@@ -144,9 +144,17 @@ export async function runCertOcrBatchQueue(options: RunBatchOcrOptions): Promise
 - ocrConfidence: "HIGH" | "MEDIUM" | "LOW_CHECK_NEEDED" (글자가 흐리거나 기울어졌거나 이수시간·일자가 불명확하면 반드시 LOW_CHECK_NEEDED)
 - ocrNote: 특이사항 또는 불확실한 부분 간단 메모`;
 
+      const hydratedBatch = await Promise.all(
+        batch.map(async (item) => {
+          if (item.maskedBase64Jpeg) return item;
+          const b64 = await loadMaskedBase64ForCert(item.certId);
+          return b64 ? { ...item, maskedBase64Jpeg: b64 } : item;
+        })
+      );
+
       const inputParts = [
         { type: 'text' as const, text: promptText },
-        ...batch.flatMap((item) => [
+        ...hydratedBatch.flatMap((item) => [
           {
             type: 'text' as const,
             text: item.sanitizedPdfText

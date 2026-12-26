@@ -1,11 +1,14 @@
 import type {
   AcademicPeriodConfig,
   ClassSafetyInput,
+  GradeHourOverrides,
   LegalTrainingPreset,
   ParsedCertificate,
   SafetyArea7Preset,
+  SafetyTrainingEvent,
   SchoolLevel,
   StaffMappingEntry,
+  TrackBPaceMode,
   TrackBVerificationResult,
 } from '../../types/dutyClock';
 
@@ -22,6 +25,9 @@ export interface DutyClockSnapshotV1 {
     schoolLevel: SchoolLevel;
     presets: SafetyArea7Preset[];
     classes: ClassSafetyInput[];
+    paceMode?: TrackBPaceMode;
+    events?: SafetyTrainingEvent[];
+    gradeOverrides?: GradeHourOverrides;
     verification: TrackBVerificationResult | null;
   };
 }

@@ -256,4 +256,98 @@ describe('hoursAggregator (Track A & Track B 결정론적 집계기)', () => {
     expect(summary.rows[0].areas.LIFE.requiredHours).toBe(6);
     expect(summary.rows[0].areas.OCCUPATION.requiredHours).toBe(1);
   });
+
+  it('전체 면제자(EXEMPT_ALL)는 모수에서 제외되고, 직종별 대상 분기(applicableRoles) 및 개별 면제가 정확히 계산된다', () => {
+    const presets = cloneDefaultLegalPresets().map((p) =>
+      p.code === 'SCHOOL_VIOLENCE' ? { ...p, applicableRoles: ['TEACHER' as const] } : p
+    );
+
+    const staffEntries = [
+      {
+        anonId: '교직원 01',
+        realName: '김교사',
+        role: 'TEACHER' as const,
+        employmentStatus: 'ACTIVE' as const,
+        createdAt: '2026-03-01T00:00:00Z',
+      },
+      {
+        anonId: '교직원 02',
+        realName: '이행정',
+        role: 'ADMIN' as const,
+        employmentStatus: 'ACTIVE' as const,
+        exemptAreaCodes: ['CPR'],
+        createdAt: '2026-03-01T00:00:00Z',
+      },
+      {
+        anonId: '교직원 03',
+        realName: '박휴직',
+        role: 'TEACHER' as const,
+        employmentStatus: 'EXEMPT_ALL' as const,
+        exemptNote: '육아휴직',
+        createdAt: '2026-03-01T00:00:00Z',
+      },
+    ];
+
+    const summary = aggregateStaffCompliance([], presets, 2026, 'academic_year', staffEntries);
+    expect(summary.totalStaffCount).toBe(2);
+    expect(summary.exemptAllStaffCount).toBe(1);
+
+    const teacherRow = summary.rows.find((r) => r.staffAnonId === '교직원 01')!;
+    const adminRow = summary.rows.find((r) => r.staffAnonId === '교직원 02')!;
+    const exemptRow = summary.rows.find((r) => r.staffAnonId === '교직원 03')!;
+
+    expect(teacherRow.areaMap.SCHOOL_VIOLENCE.status).toBe('MISSING');
+    expect(adminRow.areaMap.SCHOOL_VIOLENCE.status).toBe('EXEMPT');
+    expect(adminRow.areaMap.CPR.status).toBe('EXEMPT');
+    expect(adminRow.totalRequiredAreas).toBe(6); // 8 - 2 exempt
+    expect(exemptRow.isExemptAll).toBe(true);
+    expect(exemptRow.totalRequiredAreas).toBe(0);
+    expect(summary.areaStats.SCHOOL_VIOLENCE.targetStaff).toBe(1);
+    expect(summary.areaStats.SCHOOL_VIOLENCE.exemptStaff).toBe(2);
+  });
+
+  it('Track B 학년별 차등 기준 시수(gradeOverrides)가 해당 학년에만 정확히 적용된다', () => {
+    const elemPresets = getSafety51Presets('elementary');
+    const summary = aggregateSafety51(
+      [
+        {
+          classId: '2학년 1반',
+          grade: 2,
+          classNo: 1,
+          hoursByArea: {
+            LIFE: 12,
+            TRAFFIC: 11,
+            VIOLENCE: 8,
+            DRUG_CYBER: 10,
+            DISASTER: 6,
+            OCCUPATION: 2,
+            FIRST_AID: 2,
+          },
+        },
+        {
+          classId: '3학년 1반',
+          grade: 3,
+          classNo: 1,
+          hoursByArea: {
+            LIFE: 12,
+            TRAFFIC: 11,
+            VIOLENCE: 8,
+            DRUG_CYBER: 10,
+            DISASTER: 6,
+            OCCUPATION: 2,
+            FIRST_AID: 2,
+          },
+        },
+      ],
+      elemPresets,
+      1,
+      { 3: { LIFE: 16 } } // 3학년 생활안전 16차시 기준
+    );
+
+    const g2 = summary.rows.find((r) => r.grade === 2)!;
+    const g3 = summary.rows.find((r) => r.grade === 3)!;
+    expect(g2.isCompliant).toBe(true);
+    expect(g3.isCompliant).toBe(false);
+    expect(g3.areas.LIFE.deficitHours).toBe(4);
+  });
 });

@@ -12,6 +12,7 @@ import {
   PlusCircle,
   Sparkles,
   Trash2,
+  Undo2,
 } from 'lucide-react';
 import {
   SAFETY_7_ORDER,
@@ -19,8 +20,11 @@ import {
 } from '../../constants/safety51Presets';
 import type {
   AcademicPeriodConfig,
+  GradeHourOverrides,
+  ReminderTemplateConfig,
   SafetyArea7Code,
   SafetyArea7Preset,
+  SafetyTrainingEvent,
   SchoolLevel,
   TrackBAggregationSummary,
   TrackBPaceMode,
@@ -45,8 +49,11 @@ interface Safety51HeatmapProps {
   onUpdatePresetHours: (code: SafetyArea7Code, hours: number) => void;
   paceMode: TrackBPaceMode;
   onChangePaceMode: (mode: TrackBPaceMode) => void;
+  events: SafetyTrainingEvent[];
+  gradeOverrides: GradeHourOverrides;
   summary: TrackBAggregationSummary;
   config: AcademicPeriodConfig;
+  customReminderTemplates?: Partial<ReminderTemplateConfig>;
   reminderSentLog: Record<string, string>;
   onMarkReminderSent: (key: string) => void;
   warnings: string[];
@@ -60,7 +67,12 @@ interface Safety51HeatmapProps {
     targetGrade: number | 'ALL';
     areaCode: SafetyArea7Code;
     deltaHours: number;
+    date?: string;
+    title?: string;
+    memo?: string;
   }) => number;
+  onUndoEvent: (eventId: string) => SafetyTrainingEvent | null;
+  onUpdateGradeOverride: (grade: number, areaCode: SafetyArea7Code, hours: number | null) => void;
   onGenerateClasses: (params: {
     maxGrade: number;
     classesPerGrade: number;
@@ -80,8 +92,11 @@ export function Safety51Heatmap({
   onUpdatePresetHours,
   paceMode,
   onChangePaceMode,
+  events,
+  gradeOverrides,
   summary,
   config,
+  customReminderTemplates,
   reminderSentLog,
   onMarkReminderSent,
   warnings,
@@ -92,6 +107,8 @@ export function Safety51Heatmap({
   onFileSelected,
   onUpdateClassHours,
   onBulkAddHours,
+  onUndoEvent,
+  onUpdateGradeOverride,
   onGenerateClasses,
   onLoadSample,
   onClear,
@@ -111,6 +128,9 @@ export function Safety51Heatmap({
   const [bulkGrade, setBulkGrade] = useState<number | 'ALL'>('ALL');
   const [bulkArea, setBulkArea] = useState<SafetyArea7Code>('DISASTER');
   const [bulkDelta, setBulkDelta] = useState<number>(1);
+  const [bulkDate, setBulkDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [bulkTitle, setBulkTitle] = useState<string>('');
+  const [overrideGrade, setOverrideGrade] = useState<number>(3);
   const [genMaxGrade, setGenMaxGrade] = useState<number>(schoolLevel === 'elementary' ? 6 : 3);
   const [genPerGrade, setGenPerGrade] = useState<number>(2);
   const [genSpecial, setGenSpecial] = useState<boolean>(false);
@@ -347,127 +367,245 @@ export function Safety51Heatmap({
         </div>
 
         {showBulkTools && (
-          <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 lg:grid-cols-2">
-            {/* 전교생/학년 공동 안전교육 일괄 가산 */}
-            <div className="space-y-2">
-              <div className="text-xs font-bold text-emerald-950">
-                전교생·학년 공동 안전훈련 일괄 가산 (화재대피·생존수영 등)
+          <div className="mt-3 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {/* 전교생/학년 공동 안전교육 이력 대장 기록 */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-emerald-950">
+                  공동 안전훈련 일괄 반영 &amp; 증빙 이력 기록 (화재대피·생존수영 등)
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="date"
+                    aria-label="공동훈련 실시 일자"
+                    value={bulkDate}
+                    onChange={(e) => setBulkDate(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    aria-label="공동훈련 활동명"
+                    value={bulkTitle}
+                    onChange={(e) => setBulkTitle(e.target.value)}
+                    placeholder="활동명 (예: 전교생 화재대피훈련)"
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="일괄 반영 대상 학년"
+                    value={bulkGrade}
+                    onChange={(e) =>
+                      setBulkGrade(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
+                    }
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="ALL">전 학급 ({summary.totalClassCount}학급)</option>
+                    {availableGrades.map((g) => (
+                      <option key={g} value={g}>
+                        {g}학년 전체
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="일괄 반영 안전 영역"
+                    value={bulkArea}
+                    onChange={(e) => setBulkArea(e.target.value as SafetyArea7Code)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    {SAFETY_7_ORDER.map((code) => (
+                      <option key={code} value={code}>
+                        {presetMap.get(code)?.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min={-10}
+                    max={10}
+                    step={1}
+                    value={bulkDelta}
+                    aria-label="가산 차시"
+                    onChange={(e) => setBulkDelta(Number(e.target.value) || 1)}
+                    className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-right text-xs font-bold tabular-nums"
+                  />
+                  <span className="text-xs text-slate-600">차시</span>
+                  <button
+                    type="button"
+                    disabled={summary.totalClassCount === 0}
+                    onClick={() => {
+                      const cnt = onBulkAddHours({
+                        targetGrade: bulkGrade,
+                        areaCode: bulkArea,
+                        deltaHours: bulkDelta,
+                        date: bulkDate,
+                        title: bulkTitle || `${presetMap.get(bulkArea)?.shortName} 공동훈련`,
+                      });
+                      onNotify(
+                        `${cnt}개 학급의 [${presetMap.get(bulkArea)?.shortName}]에 ${
+                          bulkDelta > 0 ? `+${bulkDelta}` : bulkDelta
+                        }차시 반영 및 이력 대장에 기록했습니다.`
+                      );
+                      setBulkTitle('');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    <span>기록·반영</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="일괄 반영 대상 학년"
-                  value={bulkGrade}
-                  onChange={(e) =>
-                    setBulkGrade(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
-                  }
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
-                >
-                  <option value="ALL">전 학급 ({summary.totalClassCount}학급)</option>
-                  {availableGrades.map((g) => (
-                    <option key={g} value={g}>
-                      {g}학년 전체
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="일괄 반영 안전 영역"
-                  value={bulkArea}
-                  onChange={(e) => setBulkArea(e.target.value as SafetyArea7Code)}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
-                >
-                  {SAFETY_7_ORDER.map((code) => (
-                    <option key={code} value={code}>
-                      {presetMap.get(code)?.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  min={-10}
-                  max={10}
-                  step={1}
-                  value={bulkDelta}
-                  aria-label="가산 차시"
-                  onChange={(e) => setBulkDelta(Number(e.target.value) || 1)}
-                  className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-right text-xs font-bold tabular-nums"
-                />
-                <span className="text-xs text-slate-600">차시</span>
-                <button
-                  type="button"
-                  disabled={summary.totalClassCount === 0}
-                  onClick={() => {
-                    const cnt = onBulkAddHours({
-                      targetGrade: bulkGrade,
-                      areaCode: bulkArea,
-                      deltaHours: bulkDelta,
-                    });
-                    onNotify(
-                      `${cnt}개 학급의 [${presetMap.get(bulkArea)?.shortName}] 영역에 ${
-                        bulkDelta > 0 ? `+${bulkDelta}` : bulkDelta
-                      }차시를 일괄 반영했습니다.`
-                    );
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
-                >
-                  <PlusCircle className="h-3.5 w-3.5" />
-                  <span>일괄 반영</span>
-                </button>
+
+              {/* 학급 그리드 자동 생성 */}
+              <div className="space-y-2 border-t border-emerald-200 pt-3 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-4">
+                <div className="text-xs font-bold text-slate-900">
+                  파일 없이 학급 목록 자동 생성 (특수학급 지원)
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="flex items-center gap-1">
+                    <span>학년 수</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={6}
+                      value={genMaxGrade}
+                      onChange={(e) => setGenMaxGrade(Math.max(1, Math.min(6, Number(e.target.value) || 1)))}
+                      className="w-12 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1">
+                    <span>학년당 반 수</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={15}
+                      value={genPerGrade}
+                      onChange={(e) => setGenPerGrade(Math.max(1, Math.min(15, Number(e.target.value) || 1)))}
+                      className="w-12 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={genSpecial}
+                      onChange={(e) => setGenSpecial(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded text-indigo-600"
+                    />
+                    <span>특수학급 포함</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const total = onGenerateClasses({
+                        maxGrade: genMaxGrade,
+                        classesPerGrade: genPerGrade,
+                        includeSpecialClass: genSpecial,
+                      });
+                      onNotify(`${total}개 학급을 생성했습니다. 셀을 클릭해 차시를 입력하거나 공동훈련을 일괄 반영하세요.`);
+                    }}
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    학급 생성
+                  </button>
+                </div>
+
+                {/* 학년별 차등 기준 시수 설정 */}
+                {availableGrades.length > 0 && (
+                  <div className="border-t border-emerald-200/80 pt-2">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="font-bold text-slate-700">학년별 차등 기준:</span>
+                      <select
+                        aria-label="차등 기준 대상 학년"
+                        value={overrideGrade}
+                        onChange={(e) => setOverrideGrade(Number(e.target.value))}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px]"
+                      >
+                        {availableGrades.map((g) => (
+                          <option key={g} value={g}>
+                            {g}학년
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-slate-500">
+                        (예: 생존수영 등 특정 학년 별도 기준 적용)
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {SAFETY_7_ORDER.map((code) => {
+                        const p = presetMap.get(code)!;
+                        const cur = gradeOverrides[overrideGrade]?.[code];
+                        return (
+                          <label
+                            key={code}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px]"
+                          >
+                            <span className="text-slate-600">{p.shortName}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={30}
+                              placeholder={String(p.requiredHours)}
+                              value={cur ?? ''}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                onUpdateGradeOverride(
+                                  overrideGrade,
+                                  code,
+                                  raw === '' ? null : Number(raw)
+                                );
+                              }}
+                              className="w-9 rounded border border-slate-200 px-1 text-right font-bold tabular-nums"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* 학급 그리드 자동 생성 */}
-            <div className="space-y-2 border-t border-emerald-200 pt-3 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-4">
-              <div className="text-xs font-bold text-slate-900">
-                파일 없이 학급 목록 자동 생성 (특수학급 지원)
+            {/* 공동 안전교육 활동 이력 대장 */}
+            {events.length > 0 && (
+              <div className="border-t border-emerald-200 pt-3">
+                <div className="mb-1.5 text-xs font-bold text-emerald-950">
+                  공동 안전교육 실시 이력 대장 ({events.length}건 · HWPX/Excel 증빙표 자동 포함)
+                </div>
+                <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-emerald-200 bg-white p-2 text-xs">
+                  {events.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded px-2 py-1 hover:bg-slate-50"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-slate-500">{ev.date}</span>
+                        <span className="font-semibold text-slate-900">{ev.title}</span>
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.2 text-[10px] font-bold text-indigo-700">
+                          {ev.targetGrade === 'ALL' ? '전 학년' : `${ev.targetGrade}학년`} ·{' '}
+                          {presetMap.get(ev.areaCode)?.shortName} {ev.hours > 0 ? `+${ev.hours}` : ev.hours}h
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          ({ev.targetClassIds.length}학급)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const rev = onUndoEvent(ev.id);
+                          if (rev) {
+                            onNotify(`'${rev.title}' 반영을 취소하고 학급 차시를 되돌렸습니다.`);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        <span>취소(Undo)</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <label className="flex items-center gap-1">
-                  <span>학년 수</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={6}
-                    value={genMaxGrade}
-                    onChange={(e) => setGenMaxGrade(Math.max(1, Math.min(6, Number(e.target.value) || 1)))}
-                    className="w-12 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
-                  />
-                </label>
-                <label className="flex items-center gap-1">
-                  <span>학년당 반 수</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={15}
-                    value={genPerGrade}
-                    onChange={(e) => setGenPerGrade(Math.max(1, Math.min(15, Number(e.target.value) || 1)))}
-                    className="w-12 rounded border border-slate-300 bg-white px-2 py-1 text-right tabular-nums"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={genSpecial}
-                    onChange={(e) => setGenSpecial(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded text-indigo-600"
-                  />
-                  <span>특수학급 포함</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const total = onGenerateClasses({
-                      maxGrade: genMaxGrade,
-                      classesPerGrade: genPerGrade,
-                      includeSpecialClass: genSpecial,
-                    });
-                    onNotify(`${total}개 학급을 생성했습니다. 셀을 클릭해 차시를 입력하거나 공동훈련을 일괄 반영하세요.`);
-                  }}
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
-                >
-                  학급 생성
-                </button>
-              </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -542,6 +680,7 @@ export function Safety51Heatmap({
                 const bulk = buildBulkClassSafetyReminderText(summary.rows, config, {
                   tone: reminderTone,
                   includePortalLinks: includeLinks,
+                  customTemplates: customReminderTemplates,
                 });
                 copyText(
                   bulk,
@@ -618,6 +757,7 @@ export function Safety51Heatmap({
                   </th>
                   {SAFETY_7_ORDER.map((code) => {
                     const p = presetMap.get(code)!;
+                    const targetHours = summary.areaDeficitSummary[code]?.requiredHours ?? p.requiredHours;
                     return (
                       <th
                         key={code}
@@ -626,7 +766,9 @@ export function Safety51Heatmap({
                       >
                         <div>{p.shortName}</div>
                         <div className="mt-0.5 text-[10px] font-medium text-slate-500 tabular-nums">
-                          기준 {p.requiredHours}차시
+                          {paceMode === 'final_100'
+                            ? `기준 ${targetHours}차시`
+                            : `목표 ${targetHours} / 연 ${p.requiredHours}`}
                         </div>
                       </th>
                     );
@@ -744,6 +886,7 @@ export function Safety51Heatmap({
                                 const msg = buildClassSafetyReminderMessage(row, config, {
                                   tone: reminderTone,
                                   includePortalLinks: includeLinks,
+                                  customTemplates: customReminderTemplates,
                                 });
                                 copyText(
                                   msg,

@@ -9,6 +9,7 @@ import type {
   LegalTrainingPreset,
   SafetyArea7Code,
   SafetyArea7Preset,
+  SafetyTrainingEvent,
   TrackAAggregationSummary,
   TrackBAggregationSummary,
   TrackBVerificationResult,
@@ -305,20 +306,22 @@ export function buildTrackAExcelWorkbook(params: {
   const overviewRows: Array<Array<string | number>> = [
     [`${config.schoolName} ${config.year}학년도 교직원 법정의무교육 이수 총괄`],
     ['구분', '인원 / 비율', '비고'],
-    ['대상 교직원 수', summary.totalStaffCount, '명'],
+    ['대상 교직원 수', summary.totalStaffCount, `명 (전체 면제 ${summary.exemptAllStaffCount ?? 0}명 제외)`],
     ['전 영역 이수 완료', summary.fullyCompliantStaffCount, '명'],
     ['미이수·진행중 인원', summary.totalStaffCount - summary.fullyCompliantStaffCount, '명'],
     ['전체 항목 달성률(%)', summary.overallCompletionRate, '%'],
     [],
-    ['법정의무교육 영역', '필수 시간(h)', '이수 완료(명)', '진행 중(명)', '미이수(명)', '달성률(%)'],
+    ['법정의무교육 영역', '필수 시간(h)', '대상(명)', '이수 완료(명)', '진행 중(명)', '미이수(명)', '면제(명)', '달성률(%)'],
     ...activePresets.map((p) => {
       const st = summary.areaStats[p.code];
       return [
         p.name,
         p.requiredHours,
+        st?.targetStaff ?? summary.totalStaffCount,
         st?.completedStaff ?? 0,
         st?.inProgressStaff ?? 0,
         st?.missingStaff ?? 0,
+        st?.exemptStaff ?? 0,
         st?.completionRate ?? 0,
       ];
     }),
@@ -352,11 +355,13 @@ export function buildTrackAExcelWorkbook(params: {
     matrixAoa.push([
       staffMap.getExportName(row.staffAnonId, includeRealNames),
       entry?.department ?? '',
-      ...activePresets.map((p) => row.areaMap[p.code]?.completedMinutes ?? 0),
+      ...activePresets.map((p) =>
+        row.areaMap[p.code]?.status === 'EXEMPT' ? '면제' : row.areaMap[p.code]?.completedMinutes ?? 0
+      ),
       row.completedCount,
       row.totalRequiredAreas,
-      row.completionRate,
-      row.isFullyCompliant ? '완료' : '미이수',
+      row.isExemptAll ? '면제' : row.completionRate,
+      row.isExemptAll ? '전체면제' : row.isFullyCompliant ? '완료' : '미이수',
       entry?.exemptNote ?? '',
     ]);
   });
@@ -367,6 +372,7 @@ export function buildTrackAExcelWorkbook(params: {
   const totalColIdx = completedColIdx + 1;
   const rateColIdx = completedColIdx + 2;
   summary.rows.forEach((row, idx) => {
+    if (row.isExemptAll) return;
     const excelRow = idx + 2;
     const compRef = XLSX.utils.encode_cell({ r: excelRow - 1, c: completedColIdx });
     const totRef = XLSX.utils.encode_cell({ r: excelRow - 1, c: totalColIdx });
@@ -402,8 +408,9 @@ export function buildTrackBExcelWorkbook(params: {
   presets: SafetyArea7Preset[];
   config: AcademicPeriodConfig;
   verification: TrackBVerificationResult | null;
+  events?: SafetyTrainingEvent[];
 }): Uint8Array {
-  const { summary, presets, config, verification } = params;
+  const { summary, presets, config, verification, events } = params;
   const presetMap = new Map(presets.map((p) => [p.code, p]));
   const wb = XLSX.utils.book_new();
 
@@ -529,6 +536,33 @@ export function buildTrackBExcelWorkbook(params: {
   const wsPlan = XLSX.utils.aoa_to_sheet(planRows);
   wsPlan['!cols'] = [{ wch: 20 }, { wch: 24 }, { wch: 14 }, { wch: 46 }, { wch: 26 }];
   XLSX.utils.book_append_sheet(wb, wsPlan, '미달학급_보충계획');
+
+  // Sheet 3: 학교 공동 안전교육 실시 내역 (이력 대장)
+  if (events && events.length > 0) {
+    const eventRows: Array<Array<string | number>> = [
+      ['실시 일자', '활동명', '대상 학년', '안전 영역', '반영 차시', '반영 학급 수', '비고'],
+      ...events.map((ev) => [
+        ev.date,
+        ev.title,
+        ev.targetGrade === 'ALL' ? '전 학년' : `${ev.targetGrade}학년`,
+        presetMap.get(ev.areaCode)?.name ?? ev.areaCode,
+        ev.hours,
+        ev.targetClassIds.length,
+        ev.memo ?? '',
+      ]),
+    ];
+    const wsEvents = XLSX.utils.aoa_to_sheet(eventRows);
+    wsEvents['!cols'] = [
+      { wch: 13 },
+      { wch: 30 },
+      { wch: 12 },
+      { wch: 20 },
+      { wch: 11 },
+      { wch: 13 },
+      { wch: 24 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsEvents, '공동안전교육_실시내역');
+  }
 
   const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
   return new Uint8Array(out);

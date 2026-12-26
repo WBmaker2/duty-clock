@@ -16,6 +16,7 @@ import type {
 } from '../../types/dutyClock';
 import { SCHOOL_LEVEL_LABELS } from '../../constants/safety51Presets';
 import type { LocalStaffMap } from '../privacy/staffAnonymizer';
+import { loadMaskedBase64ForCert } from '../storage/dutyDb';
 import { runStructuredInteraction } from './geminiClient';
 
 /**
@@ -46,13 +47,19 @@ Python code_execution 도구(PIL/OpenCV 등)를 사용해 이미지를 회전 �
 
 응답 JSON은 certificate 객체와 zoomInspectionSummary(어느 영역을 확대·보정해 확인했는지 한국어 1~2문장)를 포함해야 합니다.`;
 
+  const maskedBase64 =
+    params.item.maskedBase64Jpeg || (await loadMaskedBase64ForCert(params.item.certId)) || '';
+  if (!maskedBase64) {
+    throw new Error('재판독할 마스킹 이수증 이미지를 찾을 수 없습니다.');
+  }
+
   const raw = await runStructuredInteraction<unknown>({
     apiKey: params.apiKey,
     input: [
       { type: 'text', text: prompt },
       {
         type: 'image',
-        data: params.item.maskedBase64Jpeg,
+        data: maskedBase64,
         mime_type: 'image/jpeg',
       },
     ],

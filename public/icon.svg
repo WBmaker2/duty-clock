@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="DutyClock">
+  <rect width="192" height="192" rx="40" fill="#4f46e5"/>
+  <circle cx="96" cy="96" r="56" fill="none" stroke="#ffffff" stroke-width="14"/>
+  <path d="M96 62v38l26 16" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="144" cy="144" r="24" fill="#10b981"/>
+  <path d="M134 144l7 7 13-14" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

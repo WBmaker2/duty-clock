@@ -9,12 +9,14 @@ import type {
   ClassSafetyAreaStatus,
   ClassSafetyInput,
   ClassSafetyRow,
+  GradeHourOverrides,
   LegalTrainingPreset,
   ParsedCertificate,
   SafetyArea7Code,
   SafetyArea7Preset,
   StaffAreaProgress,
   StaffComplianceRow,
+  StaffMappingEntry,
   TrackAAggregationSummary,
   TrackBAggregationSummary,
   TrainingCycle,
@@ -280,7 +282,7 @@ export function aggregateStaffCompliance(
   presets: LegalTrainingPreset[],
   year: number,
   mode: AcademicPeriodMode,
-  knownStaffAnonIds: string[] = []
+  knownStaffOrIds: string[] | StaffMappingEntry[] = []
 ): TrackAAggregationSummary {
   const activePresets = presets.filter((p) => p.enabled);
   const activeCodeSet = new Set(activePresets.map((p) => p.code));
@@ -288,7 +290,16 @@ export function aggregateStaffCompliance(
 
   const validated = validateAndDeduplicateCertificates(certificates, year, mode, activePresets);
 
-  const staffIdSet = new Set<string>(knownStaffAnonIds);
+  const staffEntryMap = new Map<string, StaffMappingEntry>();
+  const staffIdSet = new Set<string>();
+  for (const item of knownStaffOrIds) {
+    if (typeof item === 'string') {
+      staffIdSet.add(item);
+    } else {
+      staffIdSet.add(item.anonId);
+      staffEntryMap.set(item.anonId, item);
+    }
+  }
   for (const cert of certificates) {
     staffIdSet.add(cert.staffAnonId);
   }
@@ -381,23 +392,51 @@ export function aggregateStaffCompliance(
     areaStats[preset.code] = {
       code: preset.code,
       name: preset.name,
+      targetStaff: 0,
       completedStaff: 0,
       inProgressStaff: 0,
       missingStaff: 0,
+      exemptStaff: 0,
       completionRate: 0,
     };
   }
 
+  let totalTargetCells = 0;
+  let totalCompletedCells = 0;
+  let exemptAllStaffCount = 0;
+
   const rows: StaffComplianceRow[] = sortedStaffIds.map((staffAnonId) => {
+    const entry = staffEntryMap.get(staffAnonId);
+    const isExemptAll = entry?.employmentStatus === 'EXEMPT_ALL';
+    if (isExemptAll) {
+      exemptAllStaffCount += 1;
+    }
+    const exemptCodeSet = new Set(entry?.exemptAreaCodes ?? []);
     const areaMap = progressByStaff.get(staffAnonId)!;
     const v4SubSet = violence4SubSetByStaff.get(staffAnonId)!;
     let completedCount = 0;
+    let exemptAreaCount = 0;
     let totalDeficitMinutes = 0;
     const missingAreaCodes: string[] = [];
     const inProgressAreaCodes: string[] = [];
 
     for (const preset of activePresets) {
       const progress = areaMap[preset.code];
+      const roleExcluded =
+        Boolean(preset.applicableRoles && preset.applicableRoles.length > 0) &&
+        Boolean(entry?.role) &&
+        !preset.applicableRoles!.includes(entry!.role!);
+      const isAreaExempt = isExemptAll || roleExcluded || exemptCodeSet.has(preset.code);
+
+      if (isAreaExempt) {
+        progress.status = 'EXEMPT';
+        progress.deficitMinutes = 0;
+        exemptAreaCount += 1;
+        areaStats[preset.code].exemptStaff = (areaStats[preset.code].exemptStaff ?? 0) + 1;
+        continue;
+      }
+
+      areaStats[preset.code].targetStaff = (areaStats[preset.code].targetStaff ?? 0) + 1;
       progress.deficitMinutes = Math.max(0, progress.requiredMinutes - progress.completedMinutes);
       progress.status = getStatusFromProgress(progress.completedMinutes, progress.requiredMinutes);
 
@@ -439,12 +478,20 @@ export function aggregateStaffCompliance(
       }
     }
 
-    const totalRequiredAreas = activePresets.length;
-    const completionRate =
-      totalRequiredAreas === 0 ? 100 : Math.round((completedCount / totalRequiredAreas) * 100);
+    const totalRequiredAreas = activePresets.length - exemptAreaCount;
+    const completionRate = isExemptAll
+      ? 100
+      : totalRequiredAreas <= 0
+      ? 100
+      : Math.round((completedCount / totalRequiredAreas) * 100);
     const staffCertCount = validated.filter(
       (c) => c.staffAnonId === staffAnonId && c.isValid
     ).length;
+
+    if (!isExemptAll) {
+      totalTargetCells += totalRequiredAreas;
+      totalCompletedCells += completedCount;
+    }
 
     return {
       staffAnonId,
@@ -455,23 +502,23 @@ export function aggregateStaffCompliance(
       missingAreaCodes,
       inProgressAreaCodes,
       totalDeficitMinutes,
-      isFullyCompliant: totalRequiredAreas > 0 && completedCount === totalRequiredAreas,
+      isFullyCompliant: !isExemptAll && totalRequiredAreas >= 0 && completedCount === totalRequiredAreas,
+      isExemptAll,
+      exemptAreaCount,
       certificateCount: staffCertCount,
     };
   });
 
   for (const preset of activePresets) {
     const stat = areaStats[preset.code];
+    const denom = stat.targetStaff ?? 0;
     stat.completionRate =
-      sortedStaffIds.length === 0
-        ? 0
-        : Math.round((stat.completedStaff / sortedStaffIds.length) * 100);
+      denom === 0 ? 100 : Math.round((stat.completedStaff / denom) * 100);
   }
 
-  const totalCells = sortedStaffIds.length * activePresets.length;
-  const totalCompletedCells = rows.reduce((acc, r) => acc + r.completedCount, 0);
+  const activeRows = rows.filter((r) => !r.isExemptAll);
   const overallCompletionRate =
-    totalCells === 0 ? 0 : Math.round((totalCompletedCells / totalCells) * 100);
+    totalTargetCells === 0 ? 0 : Math.round((totalCompletedCells / totalTargetCells) * 100);
 
   return {
     rows,
@@ -479,8 +526,9 @@ export function aggregateStaffCompliance(
     excludedCount: validated.filter((c) => !c.isValid).length,
     duplicateCount: validated.filter((c) => c.excludedReason === 'DUPLICATE').length,
     outOfPeriodCount: validated.filter((c) => c.excludedReason === 'OUT_OF_PERIOD').length,
-    totalStaffCount: rows.length,
-    fullyCompliantStaffCount: rows.filter((r) => r.isFullyCompliant).length,
+    totalStaffCount: activeRows.length,
+    exemptAllStaffCount,
+    fullyCompliantStaffCount: activeRows.filter((r) => r.isFullyCompliant).length,
     overallCompletionRate,
     lowConfidenceCount: certificates.filter(
       (c) => c.ocrConfidence === 'LOW_CHECK_NEEDED' && !c.manuallyVerified
@@ -499,18 +547,20 @@ export function aggregateStaffCompliance(
 export function aggregateSafety51(
   classes: ClassSafetyInput[],
   presets: SafetyArea7Preset[],
-  paceRatio = 1
+  paceRatio = 1,
+  gradeOverrides?: GradeHourOverrides
 ): TrackBAggregationSummary {
   const safeRatio = Math.max(0.1, Math.min(1, paceRatio));
+  const scaleReq = (baseHours: number) =>
+    safeRatio >= 0.999 ? baseHours : baseHours <= 0 ? 0 : Math.max(1, Math.ceil(baseHours * safeRatio));
+
   const scaledPresets = presets.map((p) => ({
     ...p,
-    requiredHours:
-      safeRatio >= 0.999 ? p.requiredHours : Math.max(1, Math.ceil(p.requiredHours * safeRatio)),
+    requiredHours: scaleReq(p.requiredHours),
   }));
   const presetMap = new Map<SafetyArea7Code, SafetyArea7Preset>(
     scaledPresets.map((p) => [p.code, p])
   );
-  const totalRequiredHours = scaledPresets.reduce((sum, p) => sum + p.requiredHours, 0);
 
   const areaDeficitSummary = {} as TrackBAggregationSummary['areaDeficitSummary'];
   for (const code of SAFETY_7_ORDER) {
@@ -530,14 +580,21 @@ export function aggregateSafety51(
     const areas = {} as Record<SafetyArea7Code, ClassSafetyAreaStatus>;
     const deficitAreaCodes: SafetyArea7Code[] = [];
     let totalCompletedHours = 0;
+    let totalRequiredHours = 0;
     let totalDeficitHours = 0;
     let metAreaCount = 0;
+    const gOverride = gradeOverrides?.[cls.grade];
 
     for (const code of SAFETY_7_ORDER) {
       const preset = presetMap.get(code)!;
+      const overrideVal = gOverride?.[code];
+      const requiredHours =
+        overrideVal !== undefined && Number.isFinite(overrideVal)
+          ? scaleReq(Math.max(0, overrideVal))
+          : preset.requiredHours;
       const completedHours = Math.max(0, Number(cls.hoursByArea[code] ?? 0));
-      const deficitHours = Math.max(0, preset.requiredHours - completedHours);
-      const status = getStatusFromProgress(completedHours, preset.requiredHours);
+      const deficitHours = Math.max(0, requiredHours - completedHours);
+      const status = getStatusFromProgress(completedHours, requiredHours);
 
       areas[code] = {
         code,
@@ -545,12 +602,13 @@ export function aggregateSafety51(
         name: preset.name,
         shortName: preset.shortName,
         completedHours,
-        requiredHours: preset.requiredHours,
+        requiredHours,
         deficitHours,
         status,
       };
 
       totalCompletedHours += completedHours;
+      totalRequiredHours += requiredHours;
       totalDeficitHours += deficitHours;
       areaDeficitSummary[code].averageCompletedHours += completedHours;
 

@@ -1,4 +1,8 @@
-import type { StaffMappingEntry } from '../../types/dutyClock';
+import type { StaffEmploymentStatus, StaffMappingEntry, StaffRole } from '../../types/dutyClock';
+import {
+  inferExemptAllFromNote,
+  inferStaffRoleFromDepartment,
+} from '../../constants/legalTrainingPresets';
 
 /**
  * Zero-PII 로컬 교직원 익명화 매퍼
@@ -166,16 +170,33 @@ export class LocalStaffMap {
    * 실명을 익명 ID(`교직원 01`)로 매핑하거나 기존 익명 ID를 반환합니다.
    * - department(직종/부서)가 함께 주어지면 동명이인(`시연가/교원`, `시연가/행정실`)을 별도 교직원으로 구분합니다.
    */
-  getOrCreateAnonId(realName: string, department?: string, exemptNote?: string): string {
+  getOrCreateAnonId(
+    realName: string,
+    department?: string,
+    exemptNote?: string,
+    options?: { role?: StaffRole; employmentStatus?: StaffEmploymentStatus; exemptAreaCodes?: string[] }
+  ): string {
     const trimmed = realName.trim() || '미분류 교직원';
     const dept = department?.trim() || undefined;
     const compositeKey = this.buildCompositeKey(trimmed, dept);
+    const inferredRole = options?.role ?? inferStaffRoleFromDepartment(dept);
+    const inferredStatus =
+      options?.employmentStatus ?? (inferExemptAllFromNote(exemptNote) ? 'EXEMPT_ALL' : undefined);
 
     // 1. 정확히 일치하는 복합 키(성명+부서) 우선 탐색
     const exactMatch = this.nameToEntry.get(compositeKey);
     if (exactMatch) {
       if (exemptNote && !exactMatch.exemptNote) {
         exactMatch.exemptNote = exemptNote.trim();
+      }
+      if (inferredRole && !exactMatch.role) {
+        exactMatch.role = inferredRole;
+      }
+      if (inferredStatus && !exactMatch.employmentStatus) {
+        exactMatch.employmentStatus = inferredStatus;
+      }
+      if (options?.exemptAreaCodes?.length && !exactMatch.exemptAreaCodes?.length) {
+        exactMatch.exemptAreaCodes = [...options.exemptAreaCodes];
       }
       return exactMatch.anonId;
     }
@@ -191,6 +212,10 @@ export class LocalStaffMap {
       const plainMatch = this.nameToEntry.get(trimmed);
       if (plainMatch && !plainMatch.department) {
         plainMatch.department = dept;
+        if (inferredRole && !plainMatch.role) plainMatch.role = inferredRole;
+        if (inferredStatus && !plainMatch.employmentStatus) {
+          plainMatch.employmentStatus = inferredStatus;
+        }
         if (exemptNote) plainMatch.exemptNote = exemptNote.trim();
         this.nameToEntry.set(compositeKey, plainMatch);
         return plainMatch.anonId;
@@ -203,6 +228,9 @@ export class LocalStaffMap {
       anonId,
       realName: trimmed,
       department: dept,
+      role: inferredRole,
+      employmentStatus: inferredStatus ?? 'ACTIVE',
+      exemptAreaCodes: options?.exemptAreaCodes ? [...options.exemptAreaCodes] : undefined,
       exemptNote: exemptNote?.trim() || undefined,
       createdAt: new Date().toISOString(),
     };
@@ -212,6 +240,15 @@ export class LocalStaffMap {
     }
     this.anonToEntry.set(anonId, entry);
     return anonId;
+  }
+
+  /**
+   * 동일 실명 후보 목록 조회 (동명이인 감지 및 로컬 PDF 본문 성명 매칭용)
+   */
+  findEntriesByRealName(realName: string): StaffMappingEntry[] {
+    const clean = realName.trim();
+    if (!clean) return [];
+    return Array.from(this.anonToEntry.values()).filter((e) => e.realName === clean);
   }
 
   /**
@@ -254,14 +291,27 @@ export class LocalStaffMap {
   ): {
     staffAnonId: string;
     sanitizedFileName: string;
+    extractedRealName: string;
+    isAmbiguous: boolean;
+    candidateAnonIds: string[];
   } {
     const realName = extractStaffNameFromFilePath(fileName, relativePath);
+    const homonyms = this.findEntriesByRealName(realName);
     const staffAnonId = this.getOrCreateAnonId(realName);
     const ext = fileName.split('.').pop()?.toLowerCase() ?? 'jpg';
     const safeExt = ['pdf', 'jpg', 'jpeg', 'png', 'webp'].includes(ext) ? ext : 'jpg';
     const compactAnon = staffAnonId.replace(/\s+/g, '');
     const sanitizedFileName = `${certId}_${compactAnon}.${safeExt}`;
-    return { staffAnonId, sanitizedFileName };
+    const isUnclassified = realName === '미분류 교직원';
+    const isAmbiguous = isUnclassified || homonyms.length >= 2;
+    const candidateAnonIds = homonyms.map((h) => h.anonId);
+    return {
+      staffAnonId,
+      sanitizedFileName,
+      extractedRealName: realName,
+      isAmbiguous,
+      candidateAnonIds,
+    };
   }
 
   getEntry(anonId: string): StaffMappingEntry | undefined {
@@ -313,15 +363,40 @@ export class LocalStaffMap {
 
   updateStaffEntry(
     anonId: string,
-    patch: { realName?: string; department?: string; exemptNote?: string }
+    patch: {
+      realName?: string;
+      department?: string;
+      role?: StaffRole;
+      employmentStatus?: StaffEmploymentStatus;
+      exemptAreaCodes?: string[];
+      exemptNote?: string;
+    }
   ): void {
     const existing = this.anonToEntry.get(anonId);
     if (!existing) return;
+    const nextDept =
+      patch.department !== undefined ? patch.department.trim() || undefined : existing.department;
+    const nextNote =
+      patch.exemptNote !== undefined ? patch.exemptNote.trim() || undefined : existing.exemptNote;
     const updated: StaffMappingEntry = {
       ...existing,
       realName: patch.realName !== undefined ? patch.realName.trim() || existing.realName : existing.realName,
-      department: patch.department !== undefined ? patch.department.trim() || undefined : existing.department,
-      exemptNote: patch.exemptNote !== undefined ? patch.exemptNote.trim() || undefined : existing.exemptNote,
+      department: nextDept,
+      role:
+        patch.role !== undefined
+          ? patch.role
+          : existing.role ?? inferStaffRoleFromDepartment(nextDept),
+      employmentStatus:
+        patch.employmentStatus !== undefined
+          ? patch.employmentStatus
+          : existing.employmentStatus ?? 'ACTIVE',
+      exemptAreaCodes:
+        patch.exemptAreaCodes !== undefined
+          ? patch.exemptAreaCodes.length > 0
+            ? [...patch.exemptAreaCodes]
+            : undefined
+          : existing.exemptAreaCodes,
+      exemptNote: nextNote,
     };
     this.anonToEntry.set(anonId, updated);
     this.rebuildNameIndex();

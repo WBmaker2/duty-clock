@@ -1,21 +1,29 @@
 import {
+  BarChart3,
   Clock,
   Download,
   FileSpreadsheet,
   Files,
   KeyRound,
+  Lock,
   Settings2,
-  ShieldCheck,
-  Users,
   ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  Users,
 } from 'lucide-react';
-import type { AcademicPeriodConfig, TrackType } from '../types/dutyClock';
+import type { AcademicPeriodConfig, ApiKeyStorageMode, TrackType } from '../types/dutyClock';
+
+export type ActiveTab = TrackType | 'dashboard';
 
 interface TrackSwitcherHeaderProps {
-  activeTrack: TrackType;
-  onSelectTrack: (track: TrackType) => void;
+  activeTab: ActiveTab;
+  onSelectTab: (tab: ActiveTab) => void;
   config: AcademicPeriodConfig;
   hasApiKey: boolean;
+  apiKeyStorageMode: ApiKeyStorageMode;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
   kpiRate: number;
   kpiLabel: string;
   kpiSubtext: string;
@@ -29,10 +37,13 @@ interface TrackSwitcherHeaderProps {
 }
 
 export function TrackSwitcherHeader({
-  activeTrack,
-  onSelectTrack,
+  activeTab,
+  onSelectTab,
   config,
   hasApiKey,
+  apiKeyStorageMode,
+  canInstallPwa,
+  onInstallPwa,
   kpiRate,
   kpiLabel,
   kpiSubtext,
@@ -65,6 +76,15 @@ export function TrackSwitcherHeader({
                   <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                   Zero-PII
                 </span>
+                {apiKeyStorageMode === 'session' && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200"
+                    title="공용 PC 세션 전용 모드: 브라우저 종료 시 API 키가 자동 삭제됩니다."
+                  >
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    공용PC 모드
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500">
                 {config.schoolName} · {config.year}
@@ -99,6 +119,17 @@ export function TrackSwitcherHeader({
 
           {/* 우측 액션 버튼 */}
           <div className="flex flex-wrap items-center gap-2">
+            {canInstallPwa && onInstallPwa && (
+              <button
+                type="button"
+                onClick={onInstallPwa}
+                title="교무실 PC 바탕화면 오프라인 앱으로 설치"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+              >
+                <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>앱 설치</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenSettings}
@@ -169,10 +200,10 @@ export function TrackSwitcherHeader({
             type="button"
             role="tab"
             id="tab-track-a"
-            aria-selected={activeTrack === 'trackA'}
-            onClick={() => onSelectTrack('trackA')}
+            aria-selected={activeTab === 'trackA'}
+            onClick={() => onSelectTab('trackA')}
             className={`duty-tab inline-flex shrink-0 items-center gap-2 px-4 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
-              activeTrack === 'trackA'
+              activeTab === 'trackA'
                 ? 'text-indigo-700'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -185,16 +216,32 @@ export function TrackSwitcherHeader({
             type="button"
             role="tab"
             id="tab-track-b"
-            aria-selected={activeTrack === 'trackB'}
-            onClick={() => onSelectTrack('trackB')}
+            aria-selected={activeTab === 'trackB'}
+            onClick={() => onSelectTab('trackB')}
             className={`duty-tab inline-flex shrink-0 items-center gap-2 px-4 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
-              activeTrack === 'trackB'
+              activeTab === 'trackB'
                 ? 'text-indigo-700'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <ShieldAlert className="h-4 w-4" aria-hidden="true" />
             <span>Track B: 학생 안전교육 51차시</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-dashboard"
+            aria-selected={activeTab === 'dashboard'}
+            onClick={() => onSelectTab('dashboard')}
+            className={`duty-tab inline-flex shrink-0 items-center gap-2 px-4 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+              activeTab === 'dashboard'
+                ? 'text-indigo-700'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BarChart3 className="h-4 w-4" aria-hidden="true" />
+            <span>종합 현황 대시보드</span>
           </button>
         </div>
       </div>

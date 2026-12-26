@@ -9,10 +9,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { STAFF_ROLE_LABELS, STAFF_ROLE_ORDER } from '../../constants/legalTrainingPresets';
 import type {
   AcademicPeriodConfig,
   LegalTrainingPreset,
+  StaffEmploymentStatus,
   StaffMappingEntry,
+  StaffRole,
 } from '../../types/dutyClock';
 import {
   buildStaffRosterCsvTemplate,
@@ -34,7 +37,14 @@ interface StaffRosterAndGroupModalProps {
   onImportRoster: (rawText: string) => Promise<{ addedCount: number; totalCount: number }>;
   onUpdateStaffEntry: (
     anonId: string,
-    patch: { realName?: string; department?: string; exemptNote?: string }
+    patch: {
+      realName?: string;
+      department?: string;
+      role?: StaffRole;
+      employmentStatus?: StaffEmploymentStatus;
+      exemptAreaCodes?: string[];
+      exemptNote?: string;
+    }
   ) => Promise<void>;
   onRemoveStaffEntry: (anonId: string) => Promise<void>;
   onRegisterGroupTraining: (params: {
@@ -80,12 +90,15 @@ export function StaffRosterAndGroupModal({
   const [issuer, setIssuer] = useState(`${config.schoolName} 자체 집합연수`);
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
 
+  const prevOpenRef = useRef(false);
+
   useEffect(() => {
-    if (open) {
+    if (open && !prevOpenRef.current) {
       setTab(initialTab);
       setIssuer(`${config.schoolName} 자체 집합연수`);
-      setSelectedStaffIds(staffEntries.map((s) => s.anonId));
+      setSelectedStaffIds(staffEntries.filter((s) => s.employmentStatus !== 'EXEMPT_ALL').map((s) => s.anonId));
     }
+    prevOpenRef.current = open;
   }, [open, initialTab, config.schoolName, staffEntries]);
 
   useEffect(() => {
@@ -322,9 +335,9 @@ export function StaffRosterAndGroupModal({
                     {staffEntries.map((entry) => (
                       <div
                         key={entry.anonId}
-                        className="grid grid-cols-12 items-center gap-2 px-3 py-2 text-xs"
+                        className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs"
                       >
-                        <span className="col-span-2 font-mono font-bold text-indigo-700">
+                        <span className="w-20 shrink-0 font-mono font-bold text-indigo-700">
                           {entry.anonId}
                         </span>
                         <input
@@ -336,19 +349,35 @@ export function StaffRosterAndGroupModal({
                               onUpdateStaffEntry(entry.anonId, { realName: e.target.value });
                             }
                           }}
-                          className="col-span-3 rounded border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-400 focus:outline-none"
+                          className="w-24 rounded border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-400 focus:outline-none"
                         />
+                        <select
+                          aria-label={`${entry.anonId} 직종`}
+                          value={entry.role ?? 'OTHER'}
+                          onChange={(e) =>
+                            onUpdateStaffEntry(entry.anonId, {
+                              role: e.target.value as StaffRole,
+                            })
+                          }
+                          className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700"
+                        >
+                          {STAFF_ROLE_ORDER.map((r) => (
+                            <option key={r} value={r}>
+                              {STAFF_ROLE_LABELS[r]}
+                            </option>
+                          ))}
+                        </select>
                         <input
                           type="text"
                           defaultValue={entry.department ?? ''}
-                          placeholder="부서/직종"
+                          placeholder="부서/학년"
                           aria-label={`${entry.anonId} 부서`}
                           onBlur={(e) => {
                             if (e.target.value !== (entry.department ?? '')) {
                               onUpdateStaffEntry(entry.anonId, { department: e.target.value });
                             }
                           }}
-                          className="col-span-3 rounded border border-slate-200 px-2 py-1 text-xs text-slate-700 focus:border-indigo-400 focus:outline-none"
+                          className="w-28 flex-1 rounded border border-slate-200 px-2 py-1 text-xs text-slate-700 focus:border-indigo-400 focus:outline-none"
                         />
                         <input
                           type="text"
@@ -360,18 +389,29 @@ export function StaffRosterAndGroupModal({
                               onUpdateStaffEntry(entry.anonId, { exemptNote: e.target.value });
                             }
                           }}
-                          className="col-span-3 rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 focus:border-indigo-400 focus:outline-none"
+                          className="w-28 flex-1 rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 focus:border-indigo-400 focus:outline-none"
                         />
-                        <div className="col-span-1 flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => onRemoveStaffEntry(entry.anonId)}
-                            title="명부에서 제거"
-                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        <label className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={entry.employmentStatus === 'EXEMPT_ALL'}
+                            onChange={(e) =>
+                              onUpdateStaffEntry(entry.anonId, {
+                                employmentStatus: e.target.checked ? 'EXEMPT_ALL' : 'ACTIVE',
+                              })
+                            }
+                            className="h-3.5 w-3.5 rounded text-amber-600"
+                          />
+                          <span>전체면제</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveStaffEntry(entry.anonId)}
+                          title="명부에서 제거"
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -458,14 +498,34 @@ export function StaffRosterAndGroupModal({
                   <span className="text-xs font-semibold text-slate-700">
                     참석 교직원 선택 ({selectedStaffIds.length}/{staffEntries.length}명)
                   </span>
-                  <div className="flex items-center gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
                     <button
                       type="button"
-                      onClick={() => setSelectedStaffIds(staffEntries.map((s) => s.anonId))}
+                      onClick={() =>
+                        setSelectedStaffIds(
+                          staffEntries.filter((s) => s.employmentStatus !== 'EXEMPT_ALL').map((s) => s.anonId)
+                        )
+                      }
                       className="font-semibold text-indigo-600 hover:underline cursor-pointer"
                     >
-                      전체 선택
+                      전체(면제제외)
                     </button>
+                    {(['TEACHER', 'ADMIN', 'PUBLIC_STAFF'] as StaffRole[]).map((role) => (
+                      <button
+                        key={role}
+                        type="button"
+                        onClick={() =>
+                          setSelectedStaffIds(
+                            staffEntries
+                              .filter((s) => s.employmentStatus !== 'EXEMPT_ALL' && s.role === role)
+                              .map((s) => s.anonId)
+                          )
+                        }
+                        className="font-semibold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        {STAFF_ROLE_LABELS[role]}만
+                      </button>
+                    ))}
                     <button
                       type="button"
                       onClick={() => setSelectedStaffIds([])}

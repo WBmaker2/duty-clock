@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getSafety51Presets } from '../constants/safety51Presets';
 import type {
   ClassSafetyInput,
+  GradeHourOverrides,
   SafetyArea7Code,
   SafetyArea7Preset,
+  SafetyTrainingEvent,
   SchoolLevel,
   TrackBPaceMode,
   TrackBVerificationResult,
@@ -20,6 +22,10 @@ import {
 } from '../services/parsers/classCsvParser';
 import { extractClassSafetyFromHwpx } from '../services/parsers/hwpxTableExtractor';
 import { parseClassSafetyExcel } from '../services/excel/excelService';
+import {
+  createSafetyTrainingEvent,
+  revertSafetyTrainingEvent,
+} from '../services/safety/safetyEventLedger';
 import { loadSafetyState, saveSafetyState } from '../services/storage/dutyDb';
 
 export function useSafety51Tracker() {
@@ -28,7 +34,9 @@ export function useSafety51Tracker() {
     getSafety51Presets('elementary')
   );
   const [classes, setClasses] = useState<ClassSafetyInput[]>([]);
-  const [paceMode, setPaceMode] = useState<TrackBPaceMode>('final_100');
+  const [paceMode, setPaceModeState] = useState<TrackBPaceMode>('final_100');
+  const [events, setEvents] = useState<SafetyTrainingEvent[]>([]);
+  const [gradeOverrides, setGradeOverrides] = useState<GradeHourOverrides>({});
   const [verification, setVerification] = useState<TrackBVerificationResult | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -45,6 +53,9 @@ export function useSafety51Tracker() {
           setSchoolLevelState(saved.schoolLevel);
           setPresets(saved.presets);
           setClasses(saved.classes);
+          if (saved.paceMode) setPaceModeState(saved.paceMode);
+          if (saved.events) setEvents(saved.events);
+          if (saved.gradeOverrides) setGradeOverrides(saved.gradeOverrides);
           setVerification(saved.verification);
         }
       } catch (err) {
@@ -63,16 +74,32 @@ export function useSafety51Tracker() {
       nextLevel: SchoolLevel,
       nextPresets: SafetyArea7Preset[],
       nextClasses: ClassSafetyInput[],
-      nextVerification: TrackBVerificationResult | null
+      nextVerification: TrackBVerificationResult | null,
+      extra?: {
+        paceMode?: TrackBPaceMode;
+        events?: SafetyTrainingEvent[];
+        gradeOverrides?: GradeHourOverrides;
+      }
     ) => {
       saveSafetyState({
         schoolLevel: nextLevel,
         presets: nextPresets,
         classes: nextClasses,
+        paceMode: extra?.paceMode ?? paceMode,
+        events: extra?.events ?? events,
+        gradeOverrides: extra?.gradeOverrides ?? gradeOverrides,
         verification: nextVerification,
       }).catch(() => {});
     },
-    []
+    [paceMode, events, gradeOverrides]
+  );
+
+  const setPaceMode = useCallback(
+    (nextMode: TrackBPaceMode) => {
+      setPaceModeState(nextMode);
+      persist(schoolLevel, presets, classes, verification, { paceMode: nextMode });
+    },
+    [schoolLevel, presets, classes, verification, persist]
   );
 
   const changeSchoolLevel = useCallback(
@@ -173,39 +200,81 @@ export function useSafety51Tracker() {
 
   const clearClasses = useCallback(() => {
     setClasses([]);
+    setEvents([]);
+    setGradeOverrides({});
     setVerification(null);
     setWarnings([]);
     setLastError(null);
-    persist(schoolLevel, presets, [], null);
+    persist(schoolLevel, presets, [], null, { events: [], gradeOverrides: {} });
   }, [schoolLevel, presets, persist]);
 
   /**
-   * 전교생 또는 특정 학년 학급들에 공동 안전교육 시수 일괄 가산 (예: 화재대피훈련, 생존수영)
+   * 전교생 또는 특정 학년 학급들에 공동 안전교육 시수 일괄 반영 + 활동 이력 대장(Event Ledger) 기록
    */
   const bulkAddAreaHours = useCallback(
-    (params: { targetGrade: number | 'ALL'; areaCode: SafetyArea7Code; deltaHours: number }) => {
+    (params: {
+      targetGrade: number | 'ALL';
+      areaCode: SafetyArea7Code;
+      deltaHours: number;
+      date?: string;
+      title?: string;
+      memo?: string;
+    }) => {
       if (classes.length === 0 || !Number.isFinite(params.deltaHours) || params.deltaHours === 0) {
         return 0;
       }
-      let affected = 0;
-      const nextClasses = classes.map((cls) => {
-        if (params.targetGrade !== 'ALL' && cls.grade !== params.targetGrade) return cls;
-        affected += 1;
-        const current = cls.hoursByArea[params.areaCode] ?? 0;
-        const nextVal = Math.max(0, Math.min(50, current + params.deltaHours));
-        return {
-          ...cls,
-          hoursByArea: {
-            ...cls.hoursByArea,
-            [params.areaCode]: nextVal,
-          },
-        };
+      const { event, nextClasses } = createSafetyTrainingEvent({
+        date: params.date ?? new Date().toISOString().slice(0, 10),
+        title: params.title?.trim() || '공동 안전교육 일괄 반영',
+        targetGrade: params.targetGrade,
+        areaCode: params.areaCode,
+        hours: params.deltaHours,
+        classes,
+        memo: params.memo,
       });
+      const nextEvents = [event, ...events];
       setClasses(nextClasses);
-      persist(schoolLevel, presets, nextClasses, verification);
-      return affected;
+      setEvents(nextEvents);
+      persist(schoolLevel, presets, nextClasses, verification, { events: nextEvents });
+      return event.targetClassIds.length;
     },
-    [classes, schoolLevel, presets, verification, persist]
+    [classes, events, schoolLevel, presets, verification, persist]
+  );
+
+  const undoSafetyEvent = useCallback(
+    (eventId: string) => {
+      const { nextEvents, nextClasses, reverted } = revertSafetyTrainingEvent(
+        eventId,
+        events,
+        classes
+      );
+      if (!reverted) return null;
+      setEvents(nextEvents);
+      setClasses(nextClasses);
+      persist(schoolLevel, presets, nextClasses, verification, { events: nextEvents });
+      return reverted;
+    },
+    [events, classes, schoolLevel, presets, verification, persist]
+  );
+
+  const updateGradeOverride = useCallback(
+    (grade: number, areaCode: SafetyArea7Code, hours: number | null) => {
+      const nextOverrides: GradeHourOverrides = { ...gradeOverrides };
+      const cur = { ...(nextOverrides[grade] ?? {}) };
+      if (hours === null || !Number.isFinite(hours)) {
+        delete cur[areaCode];
+      } else {
+        cur[areaCode] = Math.max(0, Math.min(40, Math.round(hours)));
+      }
+      if (Object.keys(cur).length === 0) {
+        delete nextOverrides[grade];
+      } else {
+        nextOverrides[grade] = cur;
+      }
+      setGradeOverrides(nextOverrides);
+      persist(schoolLevel, presets, classes, verification, { gradeOverrides: nextOverrides });
+    },
+    [gradeOverrides, schoolLevel, presets, classes, verification, persist]
   );
 
   /**
@@ -251,13 +320,26 @@ export function useSafety51Tracker() {
       schoolLevel: SchoolLevel;
       presets: SafetyArea7Preset[];
       classes: ClassSafetyInput[];
+      paceMode?: TrackBPaceMode;
+      events?: SafetyTrainingEvent[];
+      gradeOverrides?: GradeHourOverrides;
       verification: TrackBVerificationResult | null;
     }) => {
+      const nextPace = state.paceMode ?? 'final_100';
+      const nextEvents = state.events ?? [];
+      const nextOverrides = state.gradeOverrides ?? {};
       setSchoolLevelState(state.schoolLevel);
       setPresets(state.presets);
       setClasses(state.classes);
+      setPaceModeState(nextPace);
+      setEvents(nextEvents);
+      setGradeOverrides(nextOverrides);
       setVerification(state.verification);
-      persist(state.schoolLevel, state.presets, state.classes, state.verification);
+      persist(state.schoolLevel, state.presets, state.classes, state.verification, {
+        paceMode: nextPace,
+        events: nextEvents,
+        gradeOverrides: nextOverrides,
+      });
     },
     [persist]
   );
@@ -265,8 +347,8 @@ export function useSafety51Tracker() {
   const paceRatio = paceMode === 'semester1_50' ? 0.5 : paceMode === 'mid_75' ? 0.75 : 1;
 
   const summary = useMemo(
-    () => aggregateSafety51(classes, presets, paceRatio),
-    [classes, presets, paceRatio]
+    () => aggregateSafety51(classes, presets, paceRatio, gradeOverrides),
+    [classes, presets, paceRatio, gradeOverrides]
   );
 
   const runVerificationAndRecommend = useCallback(
@@ -319,6 +401,8 @@ export function useSafety51Tracker() {
     classes,
     paceMode,
     setPaceMode,
+    events,
+    gradeOverrides,
     summary,
     verification,
     warnings,
@@ -329,6 +413,8 @@ export function useSafety51Tracker() {
     ingestSafetyFile,
     updateClassAreaHours,
     bulkAddAreaHours,
+    undoSafetyEvent,
+    updateGradeOverride,
     generateClassGrid,
     restoreTrackBFromSnapshot,
     loadSampleClasses,

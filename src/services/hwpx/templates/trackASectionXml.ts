@@ -198,7 +198,9 @@ export function buildTrackASectionXml(params: {
     const cells: TableCellSpec[] = [{ text: label, charPrId: 3 }];
     for (const p of activePresets) {
       const prog = row.areaMap[p.code];
-      if (!prog || prog.status === 'MISSING') {
+      if (prog?.status === 'EXEMPT') {
+        cells.push({ text: '면제', borderFillId: 2 });
+      } else if (!prog || prog.status === 'MISSING') {
         cells.push({ text: '미이수', borderFillId: 4, charPrId: 4 });
       } else if (prog.status === 'IN_PROGRESS') {
         cells.push({
@@ -214,9 +216,9 @@ export function buildTrackASectionXml(params: {
       }
     }
     cells.push({
-      text: `${row.completionRate}%`,
-      borderFillId: row.isFullyCompliant ? 5 : 4,
-      charPrId: row.isFullyCompliant ? 3 : 4,
+      text: row.isExemptAll ? '면제' : `${row.completionRate}%`,
+      borderFillId: row.isExemptAll ? 2 : row.isFullyCompliant ? 5 : 4,
+      charPrId: row.isExemptAll ? 0 : row.isFullyCompliant ? 3 : 4,
     });
     if (hasNotes) {
       cells.push({ text: entry?.exemptNote ?? '-', paraPrId: 0 });
@@ -252,6 +254,6 @@ ${buildParagraphXml('2. 법정 영역별 이수 현황', 0, 2)}
 ${buildTableXml(102, areaColWidths, areaRows)}
 ${buildParagraphXml('3. 교직원별 법정의무교육 이수 매트릭스', 0, 2)}
 ${buildTableXml(103, matrixColWidths, [matrixHeader, ...matrixBody])}
-${buildParagraphXml(`※ 유효 기간 외 이수증(${summary.outOfPeriodCount}건) 및 중복 제출(${summary.duplicateCount}건)은 집계에서 자동 제외되었습니다.  끝.`, 0, 0)}
+${buildParagraphXml(`※ 유효 기간 외 이수증(${summary.outOfPeriodCount}건), 중복 제출(${summary.duplicateCount}건) 및 전체 면제 대상자(${summary.exemptAllStaffCount ?? 0}명)는 집계 모수에서 자동 제외되었습니다.  끝.`, 0, 0)}
 </hs:sec>`;
 }

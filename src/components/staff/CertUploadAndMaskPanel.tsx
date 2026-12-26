@@ -13,15 +13,22 @@ import {
   AlertTriangle,
   Users,
   CheckSquare,
+  Download,
+  FileSpreadsheet,
+  RotateCcw,
 } from 'lucide-react';
 import { MASK_PRESETS } from '../../constants/legalTrainingPresets';
+import { buildNeisTrainingExcelTemplate } from '../../services/parsers/neisTrainingExcelParser';
+import { triggerBinaryDownload } from '../../services/hwpx/dutyReportHwpxBuilder';
 import type { MaskPresetId, MaskRegion, UploadedCertItem } from '../../types/dutyClock';
 import type { BatchQueueProgress } from '../../services/gemini/certOcrBatchQueue';
 
 interface CertUploadAndMaskPanelProps {
   uploadedCerts: UploadedCertItem[];
   pendingOcrCount: number;
+  failedOcrCount: number;
   mappedStaffCount: number;
+  year: number;
   applyMask: boolean;
   onToggleMask: (next: boolean) => void;
   maskPresetId: MaskPresetId;
@@ -38,16 +45,21 @@ interface CertUploadAndMaskPanelProps {
   lastError: string | null;
   lastInfoMessage: string | null;
   onFilesSelected: (files: FileList | File[]) => void;
+  onNeisExcelSelected: (file: File) => void;
   onStartOcr: () => void;
+  onRetryFailedOcr: () => void;
   onStopOcr: () => void;
   onLoadDemo: () => void;
   onClearAll: () => void;
+  onNotify: (msg: string) => void;
 }
 
 export function CertUploadAndMaskPanel({
   uploadedCerts,
   pendingOcrCount,
+  failedOcrCount,
   mappedStaffCount,
+  year,
   applyMask,
   onToggleMask,
   maskPresetId,
@@ -64,16 +76,22 @@ export function CertUploadAndMaskPanel({
   lastError,
   lastInfoMessage,
   onFilesSelected,
+  onNeisExcelSelected,
   onStartOcr,
+  onRetryFailedOcr,
   onStopOcr,
   onLoadDemo,
   onClearAll,
+  onNotify,
 }: CertUploadAndMaskPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const neisFileRef = useRef<HTMLInputElement | null>(null);
 
   const mainStripHeight = Math.round((maskRegions[0]?.height ?? 0.16) * 100);
   const doneCount = uploadedCerts.filter((c) => c.status === 'done').length;
+  const smartMaskedCount = uploadedCerts.filter((c) => c.autoSmartMasked).length;
+  const estimatedBatchCalls = pendingOcrCount > 0 ? Math.ceil(pendingOcrCount / 4) : 0;
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs no-print">
@@ -95,6 +113,47 @@ export function CertUploadAndMaskPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={neisFileRef}
+            type="file"
+            accept=".xlsx,.xls"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onNeisExcelSelected(f);
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => neisFileRef.current?.click()}
+            disabled={isMasking || isRunningOcr}
+            title="나이스(NEIS) 개인별 연수이수현황 엑셀을 업로드해 API 비용 0원으로 법정연수를 자동 반영합니다."
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-50 cursor-pointer"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+            <span>NEIS 엑셀 임포트</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const bytes = buildNeisTrainingExcelTemplate(year);
+              triggerBinaryDownload(
+                bytes,
+                `NEIS_연수이수현황_입력양식_${year}.xlsx`,
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              );
+              onNotify('표준 나이스(NEIS) 연수이수현황 엑셀 양식을 다운로드했습니다.');
+            }}
+            title="나이스(NEIS) 연수이수현황 표준 입력 양식 다운로드"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">NEIS양식</span>
+          </button>
+
           <button
             type="button"
             onClick={() => onOpenRosterModal('roster')}
@@ -221,6 +280,7 @@ export function CertUploadAndMaskPanel({
               </label>
               <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
                 로컬 매핑: {mappedStaffCount}명 · 이수증 {uploadedCerts.length}건
+                {smartMaskedCount > 0 ? ` · 좌표마스킹 ${smartMaskedCount}` : ''}
               </span>
             </div>
 
@@ -280,36 +340,49 @@ export function CertUploadAndMaskPanel({
                 </span>
               ) : (
                 <span>
-                  판독 대기 <strong className="text-indigo-700">{pendingOcrCount}건</strong> / 완료{' '}
-                  {doneCount}건
+                  판독 대기 <strong className="text-indigo-700">{pendingOcrCount}건</strong> (예상{' '}
+                  <strong>{estimatedBatchCalls}회</strong> 요청) / 완료 {doneCount}건
                 </span>
               )}
             </div>
 
-            {isRunningOcr ? (
-              <button
-                type="button"
-                onClick={onStopOcr}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
-              >
-                <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>일시 정지 (체크포인트 유지)</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onStartOcr}
-                disabled={pendingOcrCount === 0 || isMasking}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-              >
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>
-                  {doneCount > 0 && pendingOcrCount > 0
-                    ? `배치 OCR 이어하기 (${pendingOcrCount}건)`
-                    : `Gemini 배치 OCR 시작 (${pendingOcrCount}건)`}
-                </span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!isRunningOcr && failedOcrCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onRetryFailedOcr}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>실패 건만 재시도 ({failedOcrCount})</span>
+                </button>
+              )}
+
+              {isRunningOcr ? (
+                <button
+                  type="button"
+                  onClick={onStopOcr}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>일시 정지 (체크포인트 유지)</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onStartOcr}
+                  disabled={pendingOcrCount === 0 || isMasking}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {doneCount > 0 && pendingOcrCount > 0
+                      ? `배치 OCR 이어하기 (${pendingOcrCount}건)`
+                      : `Gemini 배치 OCR 시작 (${pendingOcrCount}건)`}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

@@ -22,6 +22,10 @@ export interface MaskedImageResult {
   previewDataUrl: string;
   originalDataUrl: string;
   sanitizedPdfText?: string;
+  /** In-memory only raw text for local owner matching (never persisted or sent to API) */
+  rawPdfTextForLocalOwnerMatch?: string;
+  autoSmartMasked?: boolean;
+  detectedMaskRegions?: MaskRegion[];
   pageNumber?: number;
   totalPages?: number;
   width: number;
@@ -84,9 +88,99 @@ interface RenderedPdfPage {
   pageNumber: number;
   totalPages: number;
   rawText: string;
+  smartMaskRegions: MaskRegion[];
 }
 
-async function renderPdfAllPagesToCanvases(file: File): Promise<RenderedPdfPage[]> {
+const PII_LABEL_REGEX = /(성\s*명|이\s*름|수\s*강\s*자|이\s*수\s*자|생\s*년\s*월\s*일|출\s*생\s*일|개\s*인\s*번\s*호|나\s*이\s*스\s*번\s*호|NEIS\s*번\s*호|교\s*직\s*원\s*번\s*호)/i;
+const RRN_REGEX = /\d{6}\s*-\s*[1-4]\d{6}/;
+const BIRTH_DATE_REGEX = /^\d{2,4}[-./년]\s*\d{1,2}[-./월]\s*\d{1,2}일?$/;
+
+function detectPiiBoundingBoxesFromTextItems(
+  items: Array<{ str?: string; transform?: number[]; width?: number; height?: number }>,
+  viewport: { transform: number[]; width: number; height: number },
+  knownRealNames: string[]
+): MaskRegion[] {
+  const boxes: MaskRegion[] = [];
+  const vpW = Math.max(1, viewport.width);
+  const vpH = Math.max(1, viewport.height);
+  const cleanNames = knownRealNames.filter((n) => n && n.length >= 2 && n !== '미분류 교직원');
+
+  const toNormalizedBox = (
+    item: { transform?: number[]; width?: number; height?: number },
+    label: string,
+    extraRightRatio = 0
+  ): MaskRegion | null => {
+    if (!item.transform || item.transform.length < 6) return null;
+    const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+    const fontH = Math.max(10, Math.hypot(tx[2], tx[3]) || (item.height ?? 12));
+    const xPx = tx[4];
+    const yPx = tx[5] - fontH;
+    const wPx = Math.max(24, (item.width ?? fontH * 2) * (viewport.width / Math.max(1, vpW)));
+    const padX = 6;
+    const padY = 4;
+    const x = Math.max(0, Math.min(1, (xPx - padX) / vpW));
+    const y = Math.max(0, Math.min(1, (yPx - padY) / vpH));
+    const width = Math.max(0.05, Math.min(1 - x, (wPx + padX * 2) / vpW + extraRightRatio));
+    const height = Math.max(0.022, Math.min(1 - y, (fontH + padY * 2) / vpH));
+    return {
+      id: `smart-${boxes.length + 1}`,
+      label,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      width: Number(width.toFixed(4)),
+      height: Number(height.toFixed(4)),
+    };
+  };
+
+  let maskNextInlineCount = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const str = String(it.str ?? '').trim();
+    if (!str) continue;
+
+    if (RRN_REGEX.test(str)) {
+      const box = toNormalizedBox(it, '주민등록번호');
+      if (box) boxes.push(box);
+      continue;
+    }
+
+    if (cleanNames.some((n) => str.includes(n))) {
+      const box = toNormalizedBox(it, '교직원 성명');
+      if (box) boxes.push(box);
+      continue;
+    }
+
+    if (PII_LABEL_REGEX.test(str)) {
+      // 라벨 자체에 값까지 포함된 경우 (예: "성명: 홍길동", "생년월일: 1990-01-01")
+      if (/[:：]/.test(str) && str.split(/[:：]/)[1]?.trim().length >= 2) {
+        const box = toNormalizedBox(it, '인적사항(좌표감지)');
+        if (box) boxes.push(box);
+      } else {
+        // 다음 1~2개 텍스트 아이템(값 영역)까지 마스킹
+        const box = toNormalizedBox(it, '인적사항(라벨인접)', 0.16);
+        if (box) boxes.push(box);
+        maskNextInlineCount = 2;
+      }
+      continue;
+    }
+
+    if (maskNextInlineCount > 0) {
+      maskNextInlineCount -= 1;
+      if (BIRTH_DATE_REGEX.test(str) || /^[가-힣A-Za-z0-9-]{2,20}$/.test(str)) {
+        const box = toNormalizedBox(it, '인적사항(값)');
+        if (box) boxes.push(box);
+      }
+    }
+  }
+
+  return boxes;
+}
+
+async function renderPdfAllPagesToCanvases(
+  file: File,
+  knownRealNames: string[] = []
+): Promise<RenderedPdfPage[]> {
   ensurePdfWorker();
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
@@ -98,26 +192,35 @@ async function renderPdfAllPagesToCanvases(file: File): Promise<RenderedPdfPage[
     for (let pageNo = 1; pageNo <= totalPages; pageNo++) {
       const page = await pdf.getPage(pageNo);
 
-      // 1. 디지털 PDF 텍스트 레이어 우선 추출 (실패 시 빈 문자열)
-      let rawText = '';
-      try {
-        const textContent = await page.getTextContent();
-        rawText = textContent.items
-          .map((item) => ('str' in item ? String(item.str) : ''))
-          .join(' ')
-          .replace(/\s{2,}/g, '\n')
-          .trim();
-      } catch {
-        rawText = '';
-      }
-
-      // 2. Canvas 렌더링
+      // 2. Canvas 렌더링용 viewport 선계산
       const unscaledViewport = page.getViewport({ scale: 1 });
       const targetScale = Math.min(
         2.2,
         MAX_DIMENSION / Math.max(unscaledViewport.width, unscaledViewport.height, 1)
       );
       const viewport = page.getViewport({ scale: Math.max(1, targetScale) });
+
+      // 1. 디지털 PDF 텍스트 레이어 우선 추출 + 좌표 기반 정밀 PII 감지
+      let rawText = '';
+      let smartMaskRegions: MaskRegion[] = [];
+      try {
+        const textContent = await page.getTextContent();
+        const textItems = textContent.items as Array<{
+          str?: string;
+          transform?: number[];
+          width?: number;
+          height?: number;
+        }>;
+        rawText = textItems
+          .map((item) => ('str' in item ? String(item.str ?? '') : ''))
+          .join(' ')
+          .replace(/\s{2,}/g, '\n')
+          .trim();
+        smartMaskRegions = detectPiiBoundingBoxesFromTextItems(textItems, viewport, knownRealNames);
+      } catch {
+        rawText = '';
+        smartMaskRegions = [];
+      }
 
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(viewport.width);
@@ -129,7 +232,13 @@ async function renderPdfAllPagesToCanvases(file: File): Promise<RenderedPdfPage[
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-      results.push({ canvas, pageNumber: pageNo, totalPages: pdf.numPages, rawText });
+      results.push({
+        canvas,
+        pageNumber: pageNo,
+        totalPages: pdf.numPages,
+        rawText,
+        smartMaskRegions,
+      });
     }
   } finally {
     await pdf.destroy();
@@ -172,6 +281,8 @@ function finalizeMaskedCanvas(
     pageNumber?: number;
     totalPages?: number;
     sanitizedPdfText?: string;
+    rawPdfTextForLocalOwnerMatch?: string;
+    autoSmartMasked?: boolean;
   }
 ): MaskedImageResult {
   const { width, height } = scaleDimensions(sourceCanvas.width, sourceCanvas.height);
@@ -210,6 +321,9 @@ function finalizeMaskedCanvas(
     previewDataUrl,
     originalDataUrl,
     sanitizedPdfText: meta.sanitizedPdfText,
+    rawPdfTextForLocalOwnerMatch: meta.rawPdfTextForLocalOwnerMatch,
+    autoSmartMasked: meta.autoSmartMasked,
+    detectedMaskRegions: applyMask ? maskRegions : [],
     pageNumber: meta.pageNumber,
     totalPages: meta.totalPages,
     width,
@@ -221,7 +335,7 @@ function finalizeMaskedCanvas(
 
 /**
  * 업로드된 PDF(전 페이지 자동 분할) 또는 이미지 이수증을 1600px 이하 JPEG로 압축하고
- * 로컬 Canvas에서 생년월일·개인번호 가림막을 적용합니다.
+ * 디지털 PDF는 텍스트 좌표 기반 정밀 PII 가림막을 우선 적용하며, 스캔본·이미지는 프리셋 영역으로 마스킹합니다.
  */
 export async function processAndMaskCertificatePages(
   file: File,
@@ -233,14 +347,18 @@ export async function processAndMaskCertificatePages(
     file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 
   if (isPdf) {
-    const pages = await renderPdfAllPagesToCanvases(file);
+    const pages = await renderPdfAllPagesToCanvases(file, knownRealNames);
     return pages.map((p) => {
       const scrubbed = p.rawText ? scrubPiiFromPdfText(p.rawText, knownRealNames) : undefined;
-      return finalizeMaskedCanvas(p.canvas, maskRegions, applyMask, {
+      const useSmart = p.smartMaskRegions.length > 0;
+      const effectiveRegions = useSmart ? p.smartMaskRegions : maskRegions;
+      return finalizeMaskedCanvas(p.canvas, effectiveRegions, applyMask, {
         sourceType: 'pdf',
         pageNumber: p.pageNumber,
         totalPages: p.totalPages,
         sanitizedPdfText: scrubbed,
+        rawPdfTextForLocalOwnerMatch: p.rawText || undefined,
+        autoSmartMasked: applyMask && useSmart,
       });
     });
   }
@@ -251,6 +369,7 @@ export async function processAndMaskCertificatePages(
       sourceType: 'image',
       pageNumber: 1,
       totalPages: 1,
+      autoSmartMasked: false,
     }),
   ];
 }

@@ -44,12 +44,13 @@ export function buildTrackACsv(params: {
       row.staffAnonId,
       ...activePresets.map((p) => {
         const prog = row.areaMap[p.code];
+        if (prog?.status === 'EXEMPT') return '면제';
         return prog ? prog.completedMinutes : 0;
       }),
       row.completedCount,
       row.totalRequiredAreas,
-      row.completionRate,
-      row.isFullyCompliant ? '완료' : '미이수',
+      row.isExemptAll ? '면제' : row.completionRate,
+      row.isExemptAll ? '전체면제' : row.isFullyCompliant ? '완료' : '미이수',
     ];
   });
 

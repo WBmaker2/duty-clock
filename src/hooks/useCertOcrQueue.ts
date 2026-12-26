@@ -24,10 +24,18 @@ import {
   processAndMaskCertificatePages,
   remaskFromOriginalDataUrl,
 } from '../services/privacy/certCanvasMasker';
-import { tryParseCertificateFromPdfText } from '../services/privacy/localPdfCertParser';
-import { LocalStaffMap } from '../services/privacy/staffAnonymizer';
+import {
+  extractLocalOwnerHintFromRawPdfText,
+  tryParseCertificateFromPdfText,
+} from '../services/privacy/localPdfCertParser';
+import { parseNeisTrainingExcel } from '../services/parsers/neisTrainingExcelParser';
+import {
+  extractStaffNameFromFilePath,
+  LocalStaffMap,
+} from '../services/privacy/staffAnonymizer';
 import {
   clearAllTrackAData,
+  clearCompletedOriginalBlobs,
   deleteCertRecords,
   loadLegalPresets,
   loadParsedCerts,
@@ -38,6 +46,7 @@ import {
   saveStaffMapping,
   saveUploadedCerts,
 } from '../services/storage/dutyDb';
+import type { StaffEmploymentStatus, StaffRole } from '../types/dutyClock';
 
 export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
   const staffMapRef = useRef<LocalStaffMap>(new LocalStaffMap());
@@ -153,7 +162,16 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
           );
 
           const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
-          const knownRealNames = staffMapRef.current.getAllRealNames();
+          // [PII 수정] 파일명/경로에서 실명을 선추출해 PDF 텍스트 스크러빙·좌표 마스킹에 즉시 포함
+          const fileExtractedName = extractStaffNameFromFilePath(file.name, relativePath);
+          const existingNames = staffMapRef.current.getAllRealNames();
+          const knownRealNames =
+            fileExtractedName &&
+            fileExtractedName !== '미분류 교직원' &&
+            !existingNames.includes(fileExtractedName)
+              ? [...existingNames, fileExtractedName]
+              : existingNames;
+
           const pages = await processAndMaskCertificatePages(
             file,
             maskRegions,
@@ -165,11 +183,36 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
           for (const processed of pages) {
             seq += 1;
             const certId = `CERT-${String(seq).padStart(3, '0')}`;
-            const { staffAnonId, sanitizedFileName } = staffMapRef.current.registerFromFile(
-              file.name,
-              certId,
-              relativePath
-            );
+
+            // 파일명에 이름이 없는 경우 디지털 PDF 본문(로컬 메모리 전용)에서 소유자 힌트 추출
+            let ownerNameForFile = fileExtractedName;
+            if (ownerNameForFile === '미분류 교직원' && processed.rawPdfTextForLocalOwnerMatch) {
+              const hint = extractLocalOwnerHintFromRawPdfText(
+                processed.rawPdfTextForLocalOwnerMatch,
+                knownRealNames
+              );
+              if (hint.name) {
+                ownerNameForFile = hint.name;
+              }
+            }
+
+            const homonyms =
+              ownerNameForFile !== '미분류 교직원'
+                ? staffMapRef.current.findEntriesByRealName(ownerNameForFile)
+                : [];
+            const reg =
+              ownerNameForFile !== fileExtractedName
+                ? {
+                    staffAnonId: staffMapRef.current.getOrCreateAnonId(ownerNameForFile),
+                    sanitizedFileName: `${certId}_${staffMapRef.current
+                      .getOrCreateAnonId(ownerNameForFile)
+                      .replace(/\s+/g, '')}.pdf`,
+                    isAmbiguous: homonyms.length >= 2,
+                    candidateAnonIds: homonyms.map((h) => h.anonId),
+                  }
+                : staffMapRef.current.registerFromFile(file.name, certId, relativePath);
+
+            const { staffAnonId, sanitizedFileName, isAmbiguous, candidateAnonIds } = reg;
 
             // 디지털 PDF 텍스트 레이어가 충분하면 로컬 0원 즉시 판독 시도
             let localParsed: ParsedCertificate | null = null;
@@ -193,14 +236,21 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
               maskedBase64Jpeg: processed.maskedBase64Jpeg,
               previewDataUrl: processed.previewDataUrl,
               originalDataUrl: processed.originalDataUrl,
+              hasMaskedBlob: Boolean(processed.maskedBase64Jpeg),
+              hasOriginalBlob: Boolean(processed.originalDataUrl),
+              autoSmartMasked: processed.autoSmartMasked,
               sanitizedPdfText: processed.sanitizedPdfText,
+              needsOwnerAssignment: isAmbiguous,
+              ownerCandidates: candidateAnonIds.length > 0 ? candidateAnonIds : undefined,
               sourceType: processed.sourceType,
               pageNumber: processed.pageNumber,
               totalPages: processed.totalPages,
               width: processed.width,
               height: processed.height,
               fileSizeBytes: processed.fileSizeBytes,
-              maskRegionsApplied: applyMask ? [...maskRegions] : [],
+              maskRegionsApplied: applyMask
+                ? [...(processed.detectedMaskRegions ?? maskRegions)]
+                : [],
               status: localParsed ? 'done' : 'pending',
               uploadedAt: new Date().toISOString(),
             });
@@ -222,11 +272,19 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
         ]);
 
         const notes: string[] = [`총 ${newItems.length}페이지 적재 완료`];
+        const smartCount = newItems.filter((it) => it.autoSmartMasked).length;
+        const ambiguousCount = newItems.filter((it) => it.needsOwnerAssignment).length;
+        if (smartCount > 0) {
+          notes.push(`좌표 정밀 마스킹 ${smartCount}건`);
+        }
         if (multiPageCount > 0) {
           notes.push(`멀티페이지 PDF ${multiPageCount}건 자동 분할`);
         }
         if (locallyParsedItems.length > 0) {
           notes.push(`디지털 PDF ${locallyParsedItems.length}건 로컬 0원 즉시 판독 완료`);
+        }
+        if (ambiguousCount > 0) {
+          notes.push(`소유자 확인 필요 ${ambiguousCount}건`);
         }
         setLastInfoMessage(notes.join(' · '));
       } catch (err) {
@@ -299,13 +357,207 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
   const updateStaffEntry = useCallback(
     async (
       anonId: string,
-      patch: { realName?: string; department?: string; exemptNote?: string }
+      patch: {
+        realName?: string;
+        department?: string;
+        role?: StaffRole;
+        employmentStatus?: StaffEmploymentStatus;
+        exemptAreaCodes?: string[];
+        exemptNote?: string;
+      }
     ) => {
       staffMapRef.current.updateStaffEntry(anonId, patch);
       setStaffMapVersion((v) => v + 1);
       await saveStaffMapping(staffMapRef.current.toSerializable());
     },
     []
+  );
+
+  const toggleStaffAreaExempt = useCallback(async (anonId: string, areaCode: string) => {
+    const entry = staffMapRef.current.getEntry(anonId);
+    if (!entry) return;
+    const prev = entry.exemptAreaCodes ?? [];
+    const next = prev.includes(areaCode) ? prev.filter((c) => c !== areaCode) : [...prev, areaCode];
+    staffMapRef.current.updateStaffEntry(anonId, { exemptAreaCodes: next });
+    setStaffMapVersion((v) => v + 1);
+    await saveStaffMapping(staffMapRef.current.toSerializable());
+    return next.includes(areaCode);
+  }, []);
+
+  /**
+   * 나이스(NEIS) 직무연수 이수현황 엑셀 임포트 (API 비용 0원)
+   */
+  const importNeisExcel = useCallback(
+    async (file: File) => {
+      setLastError(null);
+      setLastInfoMessage(null);
+      try {
+        const res = await parseNeisTrainingExcel({
+          input: file,
+          presets,
+          staffMap: staffMapRef.current,
+          startingSeq: nextCertSequence(),
+        });
+        if (res.certificates.length === 0) {
+          setLastError(
+            res.warnings[0] ?? '엑셀에서 법정의무교육과 매칭되는 연수 내역을 찾지 못했습니다.'
+          );
+          return null;
+        }
+        setParsedCerts((prev) =>
+          [...prev, ...res.certificates].sort((a, b) => a.certId.localeCompare(b.certId))
+        );
+        setStaffMapVersion((v) => v + 1);
+        await Promise.all([
+          saveParsedCerts(res.certificates),
+          saveStaffMapping(staffMapRef.current.toSerializable()),
+        ]);
+        const msg = `나이스 엑셀 임포트 완료: 법정연수 ${res.matchedRowCount}건 즉시 반영 (신규 교직원 ${res.newStaffCount}명 · 비법정 ${res.skippedNonLegalCount}건 제외 · API 비용 0원)`;
+        setLastInfoMessage(msg);
+        return res;
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : '나이스 엑셀 파싱 중 오류가 발생했습니다.');
+        return null;
+      }
+    },
+    [presets, nextCertSequence]
+  );
+
+  /**
+   * 매트릭스 미이수/진행중 셀 단건 수동 이수 등록
+   */
+  const registerManualCertificate = useCallback(
+    async (params: {
+      staffAnonId: string;
+      areaCode: string;
+      courseTitle: string;
+      durationMinutes: number;
+      completionDate: string;
+      issuer?: string;
+    }): Promise<ParsedCertificate> => {
+      const seq = nextCertSequence() + 1;
+      const cert: ParsedCertificate = {
+        certId: `MAN-${String(seq).padStart(3, '0')}`,
+        staffAnonId: params.staffAnonId,
+        courseTitle: params.courseTitle.trim() || '담당자 확인 수동 이수',
+        matchedCategoryCodes: [params.areaCode],
+        durationMinutes: Math.max(10, Math.round(params.durationMinutes)),
+        completionDate: params.completionDate,
+        certificateNo: null,
+        issuer: params.issuer?.trim() || '담당자 현장 확인',
+        ocrConfidence: 'HIGH',
+        ocrNote: '매트릭스 셀 수동 이수 등록',
+        manuallyVerified: true,
+        recordSource: 'manual',
+      };
+      setParsedCerts((prev) =>
+        [...prev, cert].sort((a, b) => a.certId.localeCompare(b.certId))
+      );
+      await saveParsedCerts([cert]);
+      return cert;
+    },
+    [nextCertSequence]
+  );
+
+  /**
+   * 동명이인 / 미분류 이수증 빠른 소유자 재배정
+   */
+  const reassignCertOwner = useCallback(async (certId: string, nextStaffAnonId: string) => {
+    setUploadedCerts((prev) => {
+      const next = prev.map((u) =>
+        u.certId === certId
+          ? {
+              ...u,
+              staffAnonId: nextStaffAnonId,
+              needsOwnerAssignment: false,
+              ownerCandidates: undefined,
+            }
+          : u
+      );
+      const updated = next.find((u) => u.certId === certId);
+      if (updated) saveUploadedCerts([updated]).catch(() => {});
+      return next;
+    });
+    setParsedCerts((prev) => {
+      const next = prev.map((p) =>
+        p.certId === certId ? { ...p, staffAnonId: nextStaffAnonId } : p
+      );
+      const updated = next.find((p) => p.certId === certId);
+      if (updated) saveParsedCerts([updated]).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  /**
+   * OCR 완료된 원본 이미지 Blob 일괄 비우기 (브라우저 용량/보안 최적화)
+   */
+  const clearCompletedOriginals = useCallback(async (): Promise<number> => {
+    const doneIds = uploadedCerts.filter((u) => u.status === 'done').map((u) => u.certId);
+    if (doneIds.length === 0) return 0;
+    const cleared = await clearCompletedOriginalBlobs(doneIds);
+    const doneSet = new Set(doneIds);
+    setUploadedCerts((prev) =>
+      prev.map((u) =>
+        doneSet.has(u.certId) ? { ...u, originalDataUrl: undefined, hasOriginalBlob: false } : u
+      )
+    );
+    return cleared;
+  }, [uploadedCerts]);
+
+  /**
+   * 실패(error) 건만 재시도
+   */
+  const retryFailedOcr = useCallback(
+    async (apiKey: string) => {
+      const failedItems = uploadedCerts.filter((u) => u.status === 'error');
+      if (failedItems.length === 0) {
+        setLastError('재시도할 실패 이수증이 없습니다.');
+        return;
+      }
+      const resetItems = failedItems.map((u) => ({
+        ...u,
+        status: 'pending' as const,
+        errorMessage: undefined,
+      }));
+      const resetMap = new Map(resetItems.map((u) => [u.certId, u]));
+      setUploadedCerts((prev) => prev.map((u) => resetMap.get(u.certId) ?? u));
+      await saveUploadedCerts(resetItems);
+      // Run batch OCR immediately for those items
+      if (!apiKey.trim()) {
+        setLastError('상단 [API 키 & 설정]에서 Google AI Studio API 키를 먼저 입력해 주세요.');
+        return;
+      }
+      setIsRunningOcr(true);
+      setLastError(null);
+      abortRef.current = new AbortController();
+      try {
+        await runCertOcrBatchQueue({
+          apiKey,
+          items: resetItems,
+          presets,
+          staffMap: staffMapRef.current,
+          signal: abortRef.current.signal,
+          onProgress: (prog) => setQueueProgress(prog),
+          onBatchComplete: (updatedBatch, newlyParsed) => {
+            const updateMap = new Map(updatedBatch.map((u) => [u.certId, u]));
+            setUploadedCerts((prev) => prev.map((item) => updateMap.get(item.certId) ?? item));
+            if (newlyParsed.length > 0) {
+              setParsedCerts((prev) => {
+                const map = new Map(prev.map((p) => [p.certId, p]));
+                for (const item of newlyParsed) {
+                  map.set(item.certId, { ...item, recordSource: 'ocr' });
+                }
+                return Array.from(map.values()).sort((a, b) => a.certId.localeCompare(b.certId));
+              });
+            }
+          },
+        });
+      } finally {
+        setIsRunningOcr(false);
+        abortRef.current = null;
+      }
+    },
+    [uploadedCerts, presets]
   );
 
   const removeStaffEntry = useCallback(async (anonId: string) => {
@@ -785,13 +1037,13 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
   }, []);
 
   const summary = useMemo(() => {
-    const knownStaffIds = staffMapRef.current.getAllEntries().map((e) => e.anonId);
+    const knownStaffEntries = staffMapRef.current.getAllEntries();
     return aggregateStaffCompliance(
       parsedCerts,
       presets,
       periodConfig.year,
       periodConfig.mode,
-      knownStaffIds
+      knownStaffEntries
     );
     // staffMapVersion forces recomputation when local staff entries change
   }, [parsedCerts, presets, periodConfig.year, periodConfig.mode, staffMapVersion]);
@@ -804,6 +1056,16 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
         uploaded: uploadedCerts.find((u) => u.certId === parsed.certId),
       }));
   }, [parsedCerts, uploadedCerts]);
+
+  const unassignedItems = useMemo(
+    () => uploadedCerts.filter((u) => u.needsOwnerAssignment),
+    [uploadedCerts]
+  );
+
+  const failedOcrCount = useMemo(
+    () => uploadedCerts.filter((c) => c.status === 'error').length,
+    [uploadedCerts]
+  );
 
   const pendingOcrCount = useMemo(
     () => uploadedCerts.filter((c) => c.status !== 'done').length,
@@ -825,6 +1087,8 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
     parsedCerts,
     summary,
     lowConfidenceItems,
+    unassignedItems,
+    failedOcrCount,
     pendingOcrCount,
     isHydrated,
     isMasking,
@@ -835,6 +1099,12 @@ export function useCertOcrQueue(periodConfig: AcademicPeriodConfig) {
     setLastError,
     lastInfoMessage,
     ingestFiles,
+    importNeisExcel,
+    registerManualCertificate,
+    toggleStaffAreaExempt,
+    reassignCertOwner,
+    clearCompletedOriginals,
+    retryFailedOcr,
     remaskCertificates,
     importStaffRoster,
     updateStaffEntry,

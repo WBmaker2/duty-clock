@@ -6,7 +6,13 @@ export type AcademicPeriodMode = 'academic_year' | 'calendar_year';
 
 export type OcrConfidence = 'HIGH' | 'MEDIUM' | 'LOW_CHECK_NEEDED';
 
-export type CellStatus = 'COMPLETED' | 'IN_PROGRESS' | 'MISSING';
+export type CellStatus = 'COMPLETED' | 'IN_PROGRESS' | 'MISSING' | 'EXEMPT';
+
+export type StaffRole = 'TEACHER' | 'ADMIN' | 'PUBLIC_STAFF' | 'CONTRACT' | 'OTHER';
+
+export type StaffEmploymentStatus = 'ACTIVE' | 'EXEMPT_ALL';
+
+export type ApiKeyStorageMode = 'local' | 'session';
 
 export type TrainingCycle = 'ANNUAL' | 'BIENNIAL' | 'TRIENNIAL';
 
@@ -39,6 +45,8 @@ export interface LegalTrainingPreset {
   cycle: TrainingCycle;
   keywords: string[];
   subAreas?: string[];
+  /** Empty or undefined = all staff; otherwise only listed roles are counted */
+  applicableRoles?: StaffRole[];
   enabled: boolean;
   isCustom?: boolean;
 }
@@ -65,6 +73,10 @@ export interface StaffMappingEntry {
   anonId: string;
   realName: string;
   department?: string;
+  role?: StaffRole;
+  employmentStatus?: StaffEmploymentStatus;
+  /** Category codes exempted individually (e.g. half-year reinstatement) */
+  exemptAreaCodes?: string[];
   exemptNote?: string;
   createdAt: string;
 }
@@ -74,12 +86,22 @@ export interface UploadedCertItem {
   staffAnonId: string;
   /** Sanitized filename containing no real staff name */
   sanitizedFileName: string;
+  /** Masked JPEG base64 (hydrated on-demand from IndexedDB certBlobs when omitted) */
   maskedBase64Jpeg: string;
+  /** Preview URL (may be blob: URL in memory or data: URL) */
   previewDataUrl: string;
   /** Original unmasked preview (local browser memory/IndexedDB only, never sent to API) for re-masking */
   originalDataUrl?: string;
+  /** Whether encrypted/binary blobs are stored separately in IndexedDB v2 certBlobs */
+  hasMaskedBlob?: boolean;
+  hasOriginalBlob?: boolean;
+  /** True when PDF text coordinate smart redaction was applied */
+  autoSmartMasked?: boolean;
   /** Locally extracted & PII-scrubbed PDF text layer if available */
   sanitizedPdfText?: string;
+  /** True when owner was ambiguous (homonym or no name found) and needs quick assignment */
+  needsOwnerAssignment?: boolean;
+  ownerCandidates?: string[];
   sourceType: 'pdf' | 'image';
   pageNumber?: number;
   totalPages?: number;
@@ -109,8 +131,10 @@ export interface ParsedCertificate {
   ocrNote?: string;
   manuallyVerified?: boolean;
   zoomReverified?: boolean;
-  /** Source of record: Gemini OCR, local zero-cost PDF text parser, or school group training */
-  recordSource?: 'ocr' | 'local_pdf_text' | 'group_training';
+  /** Source of record: Gemini OCR, local zero-cost PDF text parser, NEIS excel, group training, or manual entry */
+  recordSource?: 'ocr' | 'local_pdf_text' | 'group_training' | 'neis_excel' | 'manual';
+  /** Carried over from a previous academic year due to BIENNIAL/TRIENNIAL cycle */
+  carriedOverFromYear?: number;
   /** Manual override to include an otherwise excluded (duplicate/out-of-period) certificate */
   forceInclude?: boolean;
 }
@@ -144,6 +168,8 @@ export interface StaffComplianceRow {
   inProgressAreaCodes: string[];
   totalDeficitMinutes: number;
   isFullyCompliant: boolean;
+  isExemptAll?: boolean;
+  exemptAreaCount?: number;
   certificateCount: number;
 }
 
@@ -154,6 +180,7 @@ export interface TrackAAggregationSummary {
   duplicateCount: number;
   outOfPeriodCount: number;
   totalStaffCount: number;
+  exemptAllStaffCount?: number;
   fullyCompliantStaffCount: number;
   overallCompletionRate: number;
   lowConfidenceCount: number;
@@ -162,9 +189,11 @@ export interface TrackAAggregationSummary {
     {
       code: string;
       name: string;
+      targetStaff?: number;
       completedStaff: number;
       inProgressStaff: number;
       missingStaff: number;
+      exemptStaff?: number;
       completionRate: number;
     }
   >;
@@ -254,4 +283,25 @@ export interface AcademicPeriodConfig {
   mode: AcademicPeriodMode;
   deadlineDate: string; // YYYY-MM-DD (used in reminder messages)
   includeApprovalBox?: boolean;
+}
+
+export interface SafetyTrainingEvent {
+  id: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  targetGrade: number | 'ALL';
+  targetClassIds: string[];
+  areaCode: SafetyArea7Code;
+  hours: number;
+  memo?: string;
+  createdAt: string;
+}
+
+export type GradeHourOverrides = Record<number, Partial<Record<SafetyArea7Code, number>>>;
+
+export interface ReminderTemplateConfig {
+  politeStaffTemplate: string;
+  urgentStaffTemplate: string;
+  politeClassTemplate: string;
+  urgentClassTemplate: string;
 }

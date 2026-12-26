@@ -48,14 +48,58 @@ const KNOWN_ISSUERS = [
   '대한적십자사',
   '대한심폐소생협회',
   '에듀넷',
+  '티처빌',
+  '에듀니티',
+  '아이스크림 원격교육연수원',
+  '안전보건공단',
+  '도로교통공단',
   '아동권리보장원',
   '한국보건복지인재원',
   '개인정보보호위원회',
+  '개인정보보호 포털',
   '서울특별시교육청교육연수원',
   '경기도교육청연수원',
+  '경기도교육청율곡연수원',
   '부산광역시교육연수원',
+  '대구광역시교육연수원',
+  '인천광역시교육연수원',
   '시도교육연수원',
 ];
+
+/**
+ * 로컬 메모리 전용: 디지털 PDF 원본 텍스트에서 소유자 성명 힌트를 추출합니다.
+ * - 파일명에 성명이 없는 경우(`cert_01.pdf`) 등록 명부 매칭이나 동명이인 판별에 사용됩니다.
+ * - 반환된 값은 외부 API로 절대 전송되지 않습니다.
+ */
+export function extractLocalOwnerHintFromRawPdfText(
+  rawText: string,
+  knownRealNames: string[] = []
+): { name: string | null; source: 'label' | 'roster' | null } {
+  if (!rawText) return { name: null, source: null };
+
+  // 1. 명시적 라벨("성명 : 시연가", "이수자: 홍길동")
+  const labelMatch = rawText.match(
+    /(?:성\s*명|이\s*름|수\s*강\s*자|이\s*수\s*자)\s*[:：]\s*([가-힣]{2,4})/
+  );
+  if (labelMatch?.[1]) {
+    const candidate = labelMatch[1].trim();
+    if (!/^(마스킹|교직원|홍길동예시)$/.test(candidate)) {
+      return { name: candidate, source: 'label' };
+    }
+  }
+
+  // 2. 등록된 교직원 명부에서 매칭 (긴 이름 우선)
+  const sortedNames = [...knownRealNames]
+    .filter((n) => n && n.length >= 2 && n !== '미분류 교직원')
+    .sort((a, b) => b.length - a.length);
+  for (const name of sortedNames) {
+    if (rawText.includes(name)) {
+      return { name, source: 'roster' };
+    }
+  }
+
+  return { name: null, source: null };
+}
 
 /**
  * 로컬 PDF 텍스트 레이어에서 이수증 핵심 필드를 규칙 기반으로 즉시 추출합니다.

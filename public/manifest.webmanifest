@@ -1,0 +1,18 @@
+{
+  "name": "DutyClock — 법정의무교육·학생 안전교육 51차시 집계기",
+  "short_name": "DutyClock",
+  "description": "Zero-PII 교직원 법정의무교육 이수증 일괄 OCR/집계 및 학생 안전교육 7대 표준안(51차시) 관리 오프라인 지원 웹앱",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

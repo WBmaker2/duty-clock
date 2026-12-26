@@ -1,4 +1,38 @@
-import type { LegalTrainingPreset, MaskPresetId, MaskRegion } from '../types/dutyClock';
+import type { LegalTrainingPreset, MaskPresetId, MaskRegion, StaffRole } from '../types/dutyClock';
+
+export const STAFF_ROLE_ORDER: StaffRole[] = [
+  'TEACHER',
+  'ADMIN',
+  'PUBLIC_STAFF',
+  'CONTRACT',
+  'OTHER',
+];
+
+export const STAFF_ROLE_LABELS: Record<StaffRole, string> = {
+  TEACHER: '교원',
+  ADMIN: '지방공무원(행정)',
+  PUBLIC_STAFF: '교육공무직',
+  CONTRACT: '기간제·강사',
+  OTHER: '기타',
+};
+
+export function inferStaffRoleFromDepartment(dept?: string): StaffRole | undefined {
+  if (!dept) return undefined;
+  const s = dept.replace(/\s+/g, '');
+  if (/기간제|방과후|강사|시간제|산학/.test(s)) return 'CONTRACT';
+  if (/교원|교사|교감|교장|부장|학년|담임|보건|영양교사|사서교사|상담교사|특수/.test(s)) {
+    return 'TEACHER';
+  }
+  if (/행정|공무원|주무관|실장|시설관리|운전/.test(s)) return 'ADMIN';
+  if (/공무직|조리|실무사|돌봄|지킴이|배움터|전담사/.test(s)) return 'PUBLIC_STAFF';
+  return 'OTHER';
+}
+
+export function inferExemptAllFromNote(note?: string): boolean {
+  if (!note) return false;
+  const s = note.replace(/\s+/g, '');
+  return /전체면제|육아휴직|병가휴직|질병휴직|휴직중|장기파견|파견중|전출|면제대상/.test(s);
+}
 
 export const VIOLENCE_4_SUB_KEYWORDS: Record<string, string[]> = {
   VIOLENCE_HARASSMENT: ['성희롱'],

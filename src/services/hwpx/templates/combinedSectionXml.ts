@@ -3,6 +3,7 @@ import type {
   AcademicPeriodConfig,
   LegalTrainingPreset,
   SafetyArea7Preset,
+  SafetyTrainingEvent,
   SchoolLevel,
   TrackAAggregationSummary,
   TrackBAggregationSummary,
@@ -95,6 +96,7 @@ function buildDeptSummaryRows(
 ): CellSpec[][] | null {
   const deptMap = new Map<string, { total: number; compliant: number }>();
   for (const row of summary.rows) {
+    if (row.isExemptAll) continue;
     const dept = staffMap.getEntry(row.staffAnonId)?.department?.trim();
     if (!dept) continue;
     const cur = deptMap.get(dept) ?? { total: 0, compliant: 0 };
@@ -144,6 +146,7 @@ export function buildCombinedSectionXml(params: {
   safetyPresets: SafetyArea7Preset[];
   schoolLevel: SchoolLevel;
   verification: TrackBVerificationResult | null;
+  events?: SafetyTrainingEvent[];
   config: AcademicPeriodConfig;
   generatedDateText: string;
 }): string {
@@ -156,6 +159,7 @@ export function buildCombinedSectionXml(params: {
     safetyPresets,
     schoolLevel,
     verification,
+    events,
     config,
     generatedDateText,
   } = params;
@@ -215,7 +219,9 @@ export function buildCombinedSectionXml(params: {
     ];
     for (const p of activeLegal) {
       const prog = row.areaMap[p.code];
-      if (!prog || prog.status === 'MISSING') {
+      if (prog?.status === 'EXEMPT') {
+        cells.push({ text: '면제', borderFillId: 2 });
+      } else if (!prog || prog.status === 'MISSING') {
         cells.push({ text: '미이수', borderFillId: 4, charPrId: 4 });
       } else if (prog.status === 'IN_PROGRESS') {
         cells.push({
@@ -228,9 +234,9 @@ export function buildCombinedSectionXml(params: {
       }
     }
     cells.push({
-      text: `${row.completionRate}%`,
-      borderFillId: row.isFullyCompliant ? 5 : 4,
-      charPrId: row.isFullyCompliant ? 3 : 4,
+      text: row.isExemptAll ? '면제' : `${row.completionRate}%`,
+      borderFillId: row.isExemptAll ? 2 : row.isFullyCompliant ? 5 : 4,
+      charPrId: row.isExemptAll ? 0 : row.isFullyCompliant ? 3 : 4,
     });
     if (hasNotes) cells.push({ text: entry?.exemptNote ?? '-', paraPrId: 0 });
     return cells;
@@ -319,6 +325,29 @@ export function buildCombinedSectionXml(params: {
     }
   }
 
+  const eventWidths = distributeColumnWidths(TRACK_A_CONTENT_WIDTH, [1.2, 2.8, 1.1, 1.6, 0.9, 1.8]);
+  const eventRows: CellSpec[][] =
+    events && events.length > 0
+      ? [
+          [
+            { text: '실시 일자' },
+            { text: '공동 안전교육 활동명' },
+            { text: '대상 학년' },
+            { text: '안전 영역' },
+            { text: '차시' },
+            { text: '비고' },
+          ],
+          ...events.map((ev): CellSpec[] => [
+            { text: ev.date },
+            { text: ev.title, paraPrId: 0 },
+            { text: ev.targetGrade === 'ALL' ? '전 학년' : `${ev.targetGrade}학년` },
+            { text: safetyPresetMap.get(ev.areaCode)?.shortName ?? ev.areaCode },
+            { text: `${ev.hours}차시` },
+            { text: ev.memo ?? `${ev.targetClassIds.length}학급 반영`, paraPrId: 0 },
+          ]),
+        ]
+      : [];
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <hs:sec xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hhs="http://www.hancom.co.kr/hwpml/2011/history" xmlns:hm="http://www.hancom.co.kr/hwpml/2011/master-page" xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf/" xmlns:ooxmlchart="http://www.hancom.co.kr/hwpml/2016/ooxmlchart" xmlns:hwpunitchar="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar" xmlns:epub="http://www.idpf.org/2011/ops" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0">
   <hp:p id="0" paraPrIDRef="1" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
@@ -345,6 +374,7 @@ ${pXml('Ⅱ. 학생 안전교육 7대 표준안(51차시) 학급별 실적 및 �
 ${tblXml(304, bMatrixWidths, [bHeader, ...bBody])}
 ${pXml('3. 미달 학급 보충 교육 계획', 0, 2)}
 ${tblXml(305, planWidths, planRows)}
+${eventRows.length > 0 ? `${pXml('4. 학교 공동 안전교육 실시 내역 (증빙 대장)', 0, 2)}\n${tblXml(306, eventWidths, eventRows)}` : ''}
 ${pXml('※ 본 종합 보고서는 교직원 법정의무교육 실적과 학생 안전교육 7대 표준안 실적을 결정론적 검산기로 통합 산출하였습니다.  끝.', 0, 0)}
 </hs:sec>`;
 }

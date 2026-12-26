@@ -2,6 +2,7 @@ import { SAFETY_7_ORDER, SCHOOL_LEVEL_LABELS } from '../../../constants/safety51
 import type {
   AcademicPeriodConfig,
   SafetyArea7Preset,
+  SafetyTrainingEvent,
   SchoolLevel,
   TrackBAggregationSummary,
   TrackBVerificationResult,
@@ -89,9 +90,10 @@ export function buildTrackBSectionXml(params: {
   schoolLevel: SchoolLevel;
   config: AcademicPeriodConfig;
   verification: TrackBVerificationResult | null;
+  events?: SafetyTrainingEvent[];
   generatedDateText: string;
 }): string {
-  const { summary, presets, schoolLevel, config, verification, generatedDateText } = params;
+  const { summary, presets, schoolLevel, config, verification, events, generatedDateText } = params;
   const presetMap = new Map(presets.map((p) => [p.code, p]));
   const totalReq = presets.reduce((acc, p) => acc + p.requiredHours, 0);
 
@@ -209,6 +211,30 @@ export function buildTrackBSectionXml(params: {
     }
   }
 
+  // 4. 학교 공동 안전교육 실시 내역 (이력 대장)
+  const eventWidths = distributeColumnWidths(TRACK_B_CONTENT_WIDTH, [1.2, 2.8, 1.1, 1.6, 0.9, 1.8]);
+  const eventRows: CellSpec[][] =
+    events && events.length > 0
+      ? [
+          [
+            { text: '실시 일자' },
+            { text: '공동 안전교육 활동명' },
+            { text: '대상 학년' },
+            { text: '안전 영역' },
+            { text: '차시' },
+            { text: '비고' },
+          ],
+          ...events.map((ev): CellSpec[] => [
+            { text: ev.date },
+            { text: ev.title, paraPrId: 0 },
+            { text: ev.targetGrade === 'ALL' ? '전 학년' : `${ev.targetGrade}학년` },
+            { text: presetMap.get(ev.areaCode)?.shortName ?? ev.areaCode },
+            { text: `${ev.hours}차시` },
+            { text: ev.memo ?? `${ev.targetClassIds.length}학급 반영`, paraPrId: 0 },
+          ]),
+        ]
+      : [];
+
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <hs:sec xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hp10="http://www.hancom.co.kr/hwpml/2016/paragraph" xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hhs="http://www.hancom.co.kr/hwpml/2011/history" xmlns:hm="http://www.hancom.co.kr/hwpml/2011/master-page" xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf/" xmlns:ooxmlchart="http://www.hancom.co.kr/hwpml/2016/ooxmlchart" xmlns:hwpunitchar="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar" xmlns:epub="http://www.idpf.org/2007/ops" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0">
   <hp:p id="0" paraPrIDRef="1" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
@@ -232,6 +258,7 @@ ${pXml('2. 학급별 7대 안전교육 영역 이수 실적표 (영역별 개별
 ${tblXml(202, matrixWidths, [matrixHeader, ...matrixBody])}
 ${pXml('3. 미달 학급 보충 교육 계획', 0, 2)}
 ${tblXml(203, planWidths, planRows)}
+${eventRows.length > 0 ? `${pXml('4. 학교 공동 안전교육 실시 내역 (증빙 대장)', 0, 2)}\n${tblXml(204, eventWidths, eventRows)}` : ''}
 ${pXml('※ 총 이수 차시가 51차시 이상이라도 7대 영역 중 1개 영역 이상 기준 시수 미달 시 교육청 점검 기준에 따라 미달로 판정합니다.  끝.', 0, 0)}
 </hs:sec>`;
 }

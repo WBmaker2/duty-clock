@@ -3,6 +3,7 @@ import type {
   AcademicPeriodConfig,
   LegalTrainingPreset,
   SafetyArea7Preset,
+  SafetyTrainingEvent,
   SchoolLevel,
   TrackAAggregationSummary,
   TrackBAggregationSummary,
@@ -79,6 +80,7 @@ export async function buildTrackBHwpxReport(params: {
   schoolLevel: SchoolLevel;
   config: AcademicPeriodConfig;
   verification: TrackBVerificationResult | null;
+  events?: SafetyTrainingEvent[];
 }): Promise<Uint8Array> {
   const generatedDateText = formatKoreanDate(new Date());
   const title = `${params.config.schoolName} ${params.config.year}학년도 학생 안전교육 7대 표준안(51차시) 실적 집계표`;
@@ -104,6 +106,7 @@ export async function buildCombinedHwpxReport(params: {
   safetyPresets: SafetyArea7Preset[];
   schoolLevel: SchoolLevel;
   verification: TrackBVerificationResult | null;
+  events?: SafetyTrainingEvent[];
   config: AcademicPeriodConfig;
 }): Promise<Uint8Array> {
   const generatedDateText = formatKoreanDate(new Date());

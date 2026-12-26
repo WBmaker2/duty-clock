@@ -5,20 +5,25 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Filter,
   MessageSquareText,
+  PlusCircle,
   RotateCcw,
   Search,
   SearchCheck,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { STAFF_ROLE_LABELS } from '../../constants/legalTrainingPresets';
 import type {
   AcademicPeriodConfig,
   LegalTrainingPreset,
   ParsedCertificate,
+  ReminderTemplateConfig,
+  StaffRole,
   TrackAAggregationSummary,
   UploadedCertItem,
   ValidatedCertificate,
@@ -26,9 +31,11 @@ import type {
 import { formatHoursShort } from '../../services/aggregator/hoursAggregator';
 import {
   buildBulkStaffReminderText,
+  buildReminderMailMergeCsv,
   buildStaffReminderMessage,
   type ReminderTone,
 } from '../../services/aggregator/reminderBuilder';
+import { downloadCsvText } from '../../services/export/csvExporter';
 import type { LocalStaffMap } from '../../services/privacy/staffAnonymizer';
 
 interface StaffComplianceMatrixProps {
@@ -40,14 +47,25 @@ interface StaffComplianceMatrixProps {
   onToggleRevealRealNames: (next: boolean) => void;
   lowConfidenceItems: Array<{ parsed: ParsedCertificate; uploaded?: UploadedCertItem }>;
   reminderSentLog: Record<string, string>;
+  customReminderTemplates?: Partial<ReminderTemplateConfig>;
   onMarkReminderSent: (key: string) => void;
   onOpenReview: (parsed: ParsedCertificate) => void;
   onForceIncludeCert: (cert: ParsedCertificate) => void;
   onDeleteCert: (certId: string) => void;
+  onRegisterManualCert: (params: {
+    staffAnonId: string;
+    areaCode: string;
+    courseTitle: string;
+    durationMinutes: number;
+    completionDate: string;
+    issuer?: string;
+  }) => Promise<ParsedCertificate>;
+  onToggleAreaExempt: (anonId: string, areaCode: string) => Promise<boolean | undefined>;
   onNotify: (msg: string) => void;
 }
 
-type FilterMode = 'ALL' | 'INCOMPLETE' | 'COMPLETED';
+type FilterMode = 'ALL' | 'INCOMPLETE' | 'COMPLETED' | 'EXEMPT';
+type SortMode = 'ID' | 'NAME' | 'RATE_ASC' | 'DEFICIT_DESC';
 
 export function StaffComplianceMatrix({
   summary,
@@ -58,13 +76,18 @@ export function StaffComplianceMatrix({
   onToggleRevealRealNames,
   lowConfidenceItems,
   reminderSentLog,
+  customReminderTemplates,
   onMarkReminderSent,
   onOpenReview,
   onForceIncludeCert,
   onDeleteCert,
+  onRegisterManualCert,
+  onToggleAreaExempt,
   onNotify,
 }: StaffComplianceMatrixProps) {
   const [filterMode, setFilterMode] = useState<FilterMode>('ALL');
+  const [roleFilter, setRoleFilter] = useState<StaffRole | 'ALL'>('ALL');
+  const [sortMode, setSortMode] = useState<SortMode>('ID');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [reminderTone, setReminderTone] = useState<ReminderTone>('polite');
@@ -74,6 +97,15 @@ export function StaffComplianceMatrix({
     title: string;
     certs: ValidatedCertificate[];
   } | null>(null);
+  const [manualCellTarget, setManualCellTarget] = useState<{
+    staffAnonId: string;
+    displayName: string;
+    preset: LegalTrainingPreset;
+    isCurrentlyExempt: boolean;
+  } | null>(null);
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualMinutes, setManualMinutes] = useState(60);
+  const [manualDate, setManualDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   const activePresets = useMemo(() => presets.filter((p) => p.enabled), [presets]);
   const excludedOrOtherCerts = useMemo(
@@ -85,20 +117,43 @@ export function StaffComplianceMatrix({
   );
 
   const filteredRows = useMemo(() => {
-    return summary.rows.filter((row) => {
-      if (filterMode === 'INCOMPLETE' && row.isFullyCompliant) return false;
-      if (filterMode === 'COMPLETED' && !row.isFullyCompliant) return false;
+    const list = summary.rows.filter((row) => {
+      const entry = staffMap.getEntry(row.staffAnonId);
+      if (filterMode === 'INCOMPLETE' && (row.isFullyCompliant || row.isExemptAll)) return false;
+      if (filterMode === 'COMPLETED' && (!row.isFullyCompliant || row.isExemptAll)) return false;
+      if (filterMode === 'EXEMPT' && !row.isExemptAll && (row.exemptAreaCount ?? 0) === 0) {
+        return false;
+      }
+
+      if (roleFilter !== 'ALL' && (entry?.role ?? 'OTHER') !== roleFilter) return false;
 
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
         const anonMatch = row.staffAnonId.toLowerCase().includes(q);
+        const deptMatch = (entry?.department ?? '').toLowerCase().includes(q);
         const realName = (staffMap.getRealName(row.staffAnonId) ?? '').toLowerCase();
         const realMatch = revealRealNames && realName.includes(q);
-        if (!anonMatch && !realMatch) return false;
+        if (!anonMatch && !realMatch && !deptMatch) return false;
       }
       return true;
     });
-  }, [summary.rows, filterMode, searchQuery, staffMap, revealRealNames]);
+
+    if (sortMode === 'RATE_ASC') {
+      list.sort((a, b) => {
+        if (Boolean(a.isExemptAll) !== Boolean(b.isExemptAll)) return a.isExemptAll ? 1 : -1;
+        return a.completionRate - b.completionRate || b.totalDeficitMinutes - a.totalDeficitMinutes;
+      });
+    } else if (sortMode === 'DEFICIT_DESC') {
+      list.sort((a, b) => b.totalDeficitMinutes - a.totalDeficitMinutes);
+    } else if (sortMode === 'NAME') {
+      list.sort((a, b) =>
+        staffMap
+          .getDisplayName(a.staffAnonId, revealRealNames)
+          .localeCompare(staffMap.getDisplayName(b.staffAnonId, revealRealNames), 'ko')
+      );
+    }
+    return list;
+  }, [summary.rows, filterMode, roleFilter, sortMode, searchQuery, staffMap, revealRealNames]);
 
   const copyText = async (text: string, key: string, toastMsg: string) => {
     try {
@@ -117,6 +172,7 @@ export function StaffComplianceMatrix({
   };
 
   const incompleteCount = summary.totalStaffCount - summary.fullyCompliantStaffCount;
+  const exemptAllCount = summary.exemptAllStaffCount ?? 0;
 
   return (
     <div className="space-y-5">
@@ -285,10 +341,11 @@ export function StaffComplianceMatrix({
               </h2>
               <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">
                 {summary.fullyCompliantStaffCount}/{summary.totalStaffCount}명 완료
+                {exemptAllCount > 0 ? ` · 면제 ${exemptAllCount}명` : ''}
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              초록: 기준 충족 · 노랑: 일부 이수(부족) · 빨강: 미이수 · 각 셀을 클릭해 관련 이수증을 검수할 수 있습니다.
+              초록: 충족 · 노랑: 부족 · 빨강: 미이수 · 회색: 면제 · 빈 셀을 클릭하면 수동 이수 등록 또는 개별 면제를 설정할 수 있습니다.
             </p>
           </div>
 
@@ -343,7 +400,11 @@ export function StaffComplianceMatrix({
                   config,
                   staffMap,
                   revealRealNames,
-                  { tone: reminderTone, includePortalLinks: includeLinks }
+                  {
+                    tone: reminderTone,
+                    includePortalLinks: includeLinks,
+                    customTemplates: customReminderTemplates,
+                  }
                 );
                 copyText(
                   bulk,
@@ -360,36 +421,93 @@ export function StaffComplianceMatrix({
               )}
               <span>미이수자 일괄 안내 복사 ({incompleteCount}명)</span>
             </button>
+
+            <button
+              type="button"
+              disabled={incompleteCount === 0}
+              onClick={() => {
+                const csv = buildReminderMailMergeCsv(
+                  summary.rows,
+                  config,
+                  staffMap,
+                  revealRealNames,
+                  {
+                    tone: reminderTone,
+                    includePortalLinks: includeLinks,
+                    customTemplates: customReminderTemplates,
+                  }
+                );
+                downloadCsvText(
+                  csv,
+                  `${config.schoolName}_${config.year}_미이수자_메일머지.csv`
+                );
+                onNotify(`미이수자 ${incompleteCount}명 메일 머지용 CSV를 다운로드했습니다.`);
+              }}
+              title="쿨메신저/업무메일 일괄 발송용 안내문구 포함 CSV"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>안내 CSV</span>
+            </button>
           </div>
         </div>
 
         {/* 필터 & 검색 바 */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 no-print">
-          <div className="flex items-center gap-1.5 rounded-lg bg-slate-100 p-1">
-            {(
-              [
-                { id: 'ALL', label: `전체 (${summary.totalStaffCount})` },
-                { id: 'INCOMPLETE', label: `미이수·부족 (${incompleteCount})` },
-                { id: 'COMPLETED', label: `완료 (${summary.fullyCompliantStaffCount})` },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setFilterMode(opt.id)}
-                className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  filterMode === opt.id
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.id === 'INCOMPLETE' && <Filter className="h-3 w-3 text-rose-500" />}
-                <span>{opt.label}</span>
-              </button>
-            ))}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 no-print">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              {(
+                [
+                  { id: 'ALL', label: `전체 (${summary.rows.length})` },
+                  { id: 'INCOMPLETE', label: `미이수·부족 (${incompleteCount})` },
+                  { id: 'COMPLETED', label: `완료 (${summary.fullyCompliantStaffCount})` },
+                  ...(exemptAllCount > 0 ? [{ id: 'EXEMPT' as const, label: `면제 (${exemptAllCount})` }] : []),
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFilterMode(opt.id)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    filterMode === opt.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.id === 'INCOMPLETE' && <Filter className="h-3 w-3 text-rose-500" />}
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <select
+              aria-label="직종 필터"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as StaffRole | 'ALL')}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+            >
+              <option value="ALL">모든 직종</option>
+              {(Object.keys(STAFF_ROLE_LABELS) as StaffRole[]).map((role) => (
+                <option key={role} value={role}>
+                  {STAFF_ROLE_LABELS[role]}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="정렬 기준"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+            >
+              <option value="ID">익명 ID순</option>
+              <option value="NAME">이름순</option>
+              <option value="RATE_ASC">달성률 낮은 순</option>
+              <option value="DEFICIT_DESC">부족 시간 많은 순</option>
+            </select>
           </div>
 
-          <div className="relative w-full sm:w-64">
+          <div className="relative w-full sm:w-60">
             <Search
               className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
@@ -398,7 +516,7 @@ export function StaffComplianceMatrix({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={revealRealNames ? '성명 또는 교직원 ID 검색...' : '교직원 ID 검색...'}
+              placeholder={revealRealNames ? '성명·부서·ID 검색...' : '교직원 ID·부서 검색...'}
               aria-label="교직원 검색"
               className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
             />
@@ -467,9 +585,23 @@ export function StaffComplianceMatrix({
                   return (
                     <tr key={row.staffAnonId} className="hover:bg-slate-50/70">
                       <th scope="row" className="px-4 py-3 text-left font-semibold text-slate-900">
-                        <div>{displayName}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span className={row.isExemptAll ? 'text-slate-400 line-through' : ''}>
+                            {displayName}
+                          </span>
+                          {row.isExemptAll && (
+                            <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                              전체면제
+                            </span>
+                          )}
+                        </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-slate-400">
                           <span>유효 이수증 {row.certificateCount}건</span>
+                          {staffEntry?.role && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.2 text-[10px] font-medium text-slate-600">
+                              {STAFF_ROLE_LABELS[staffEntry.role]}
+                            </span>
+                          )}
                           {staffEntry?.exemptNote && (
                             <span className="rounded bg-amber-50 px-1.5 py-0.2 text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200">
                               {staffEntry.exemptNote}
@@ -491,7 +623,11 @@ export function StaffComplianceMatrix({
                           'bg-rose-50 text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100';
                         let label = '미이수';
 
-                        if (cell?.status === 'COMPLETED') {
+                        if (cell?.status === 'EXEMPT') {
+                          pillClass =
+                            'bg-slate-100 text-slate-500 ring-1 ring-slate-200 hover:bg-slate-200';
+                          label = '면제';
+                        } else if (cell?.status === 'COMPLETED') {
                           pillClass =
                             'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-100';
                           label = `완료 ${formatHoursShort(cell.completedMinutes)}`;
@@ -501,9 +637,23 @@ export function StaffComplianceMatrix({
                           label = `${formatHoursShort(cell.completedMinutes)}/${preset.requiredHours}h`;
                         }
 
+                        const openManualModal = () => {
+                          setManualCellTarget({
+                            staffAnonId: row.staffAnonId,
+                            displayName,
+                            preset,
+                            isCurrentlyExempt: Boolean(
+                              staffEntry?.exemptAreaCodes?.includes(preset.code)
+                            ),
+                          });
+                          setManualTitle(`${preset.name} (수동 확인)`);
+                          setManualMinutes(cell?.deficitMinutes || preset.requiredMinutes);
+                          setManualDate(new Date().toISOString().slice(0, 10));
+                        };
+
                         return (
                           <td key={preset.code} className="px-2 py-2.5 text-center">
-                            {linkedCert ? (
+                            {linkedCert && cell?.status !== 'EXEMPT' ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -532,28 +682,42 @@ export function StaffComplianceMatrix({
                                 ) : null}
                               </button>
                             ) : (
-                              <span
-                                className={`inline-flex items-center rounded-lg px-2 py-1 text-[11px] font-semibold tabular-nums ${pillClass}`}
+                              <button
+                                type="button"
+                                onClick={openManualModal}
+                                disabled={row.isExemptAll}
+                                title={
+                                  row.isExemptAll
+                                    ? '전체 면제 대상자입니다.'
+                                    : '클릭하여 수동 이수 등록 또는 개별 면제 설정'
+                                }
+                                className={`inline-flex items-center rounded-lg px-2 py-1 text-[11px] font-semibold tabular-nums transition-colors cursor-pointer disabled:cursor-default ${pillClass}`}
                               >
                                 {label}
-                              </span>
+                              </button>
                             )}
                           </td>
                         );
                       })}
 
                       <td className="px-3 py-2.5 text-center tabular-nums">
-                        <span
-                          className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                            row.isFullyCompliant
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : row.completionRate >= 50
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-rose-100 text-rose-800'
-                          }`}
-                        >
-                          {row.completionRate}%
-                        </span>
+                        {row.isExemptAll ? (
+                          <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-500">
+                            면제
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              row.isFullyCompliant
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : row.completionRate >= 50
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-rose-100 text-rose-800'
+                            }`}
+                          >
+                            {row.completionRate}%
+                          </span>
+                        )}
                       </td>
 
                       <td className="px-3 py-2.5 text-center no-print">
@@ -564,13 +728,18 @@ export function StaffComplianceMatrix({
                             <div className="flex flex-col items-center gap-1">
                               <button
                                 type="button"
+                                disabled={row.isExemptAll}
                                 onClick={() => {
                                   const msg = buildStaffReminderMessage(
                                     row,
                                     config,
                                     staffMap,
                                     revealRealNames,
-                                    { tone: reminderTone, includePortalLinks: includeLinks }
+                                    {
+                                      tone: reminderTone,
+                                      includePortalLinks: includeLinks,
+                                      customTemplates: customReminderTemplates,
+                                    }
                                   );
                                   copyText(
                                     msg,
@@ -579,8 +748,8 @@ export function StaffComplianceMatrix({
                                   );
                                   onMarkReminderSent(sentKey);
                                 }}
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                                  row.isFullyCompliant
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+                                  row.isFullyCompliant || row.isExemptAll
                                     ? 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
                                     : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
                                 }`}
@@ -614,6 +783,114 @@ export function StaffComplianceMatrix({
           </div>
         )}
       </section>
+
+      {/* 단건 수동 이수 등록 & 개별 영역 면제 모달 */}
+      {manualCellTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 no-print"
+          onClick={() => setManualCellTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {manualCellTarget.displayName} · {manualCellTarget.preset.shortName}
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  종이 이수증 현장 확인 등록 또는 해당 영역 개별 면제를 설정합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualCellTarget(null)}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                닫기
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs">
+              <label className="block">
+                <span className="font-semibold text-slate-700">과정명 (증빙 메모)</span>
+                <input
+                  type="text"
+                  value={manualTitle}
+                  onChange={(e) => setManualTitle(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="font-semibold text-slate-700">이수 시간 (분)</span>
+                  <input
+                    type="number"
+                    min={10}
+                    max={600}
+                    step={30}
+                    value={manualMinutes}
+                    onChange={(e) => setManualMinutes(Math.max(10, Number(e.target.value) || 60))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs tabular-nums"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">이수 완료일</span>
+                  <input
+                    type="date"
+                    value={manualDate}
+                    onChange={(e) => setManualDate(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={async () => {
+                  const nextExempt = await onToggleAreaExempt(
+                    manualCellTarget.staffAnonId,
+                    manualCellTarget.preset.code
+                  );
+                  onNotify(
+                    `${manualCellTarget.displayName}의 [${manualCellTarget.preset.shortName}] 영역을 ${
+                      nextExempt ? '개별 면제 처리' : '면제 해제'
+                    }했습니다.`
+                  );
+                  setManualCellTarget(null);
+                }}
+                className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                {manualCellTarget.isCurrentlyExempt ? '이 영역 면제 해제' : '이 영역 개별 면제'}
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  await onRegisterManualCert({
+                    staffAnonId: manualCellTarget.staffAnonId,
+                    areaCode: manualCellTarget.preset.code,
+                    courseTitle: manualTitle,
+                    durationMinutes: manualMinutes,
+                    completionDate: manualDate,
+                  });
+                  onNotify(
+                    `${manualCellTarget.displayName} · [${manualCellTarget.preset.shortName}] ${manualMinutes}분 수동 이수 등록 완료`
+                  );
+                  setManualCellTarget(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                <span>수동 이수 등록</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 다건 이수증 선택 오버레이 */}
       {multiCertPicker && (

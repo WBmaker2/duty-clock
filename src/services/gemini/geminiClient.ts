@@ -128,3 +128,51 @@ export async function runStructuredInteraction<T>(
     }
   }
 }
+
+/**
+ * 설정 모달용 경량 Gemini API 연결 진단 (최소 토큰, Zero-PII)
+ */
+export async function testGeminiApiConnection(apiKey: string): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  message: string;
+}> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      model: GEMINI_MODEL,
+      message: 'API 키를 먼저 입력해 주세요.',
+    };
+  }
+  const start = Date.now();
+  try {
+    const res = await runStructuredInteraction<{ status: string }>({
+      apiKey: trimmedKey,
+      input: [{ type: 'text', text: '연결 테스트입니다. JSON으로 {"status":"ok"}만 반환해 주세요.' }],
+      jsonSchema: {
+        type: 'object',
+        properties: { status: { type: 'string' } },
+        required: ['status'],
+      },
+      thinkingLevel: 'minimal',
+      maxRetries: 1,
+    });
+    const latencyMs = Date.now() - start;
+    return {
+      ok: res.status?.toLowerCase() === 'ok' || Boolean(res.status),
+      latencyMs,
+      model: GEMINI_MODEL,
+      message: `연결 성공 (${GEMINI_MODEL} · 응답 ${latencyMs}ms)`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      model: GEMINI_MODEL,
+      message: err instanceof Error ? err.message : 'API 연결에 실패했습니다.',
+    };
+  }
+}
